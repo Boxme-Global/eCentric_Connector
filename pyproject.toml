@@ -11,3 +11,6 @@ dependencies = ["openpyxl>=3.1"]
 
 [tool.flit.module]
 name = "ecentric_tiktok"
+
+[tool.bench.frappe-dependencies]
+frappe = ">=16.0.0-dev,<17.0.0-dev"

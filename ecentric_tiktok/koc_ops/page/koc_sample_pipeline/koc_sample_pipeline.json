@@ -1,0 +1,12 @@
+{
+ "content": null,
+ "creation": "2026-12-15 00:00:00",
+ "docstatus": 0,
+ "doctype": "Page",
+ "module": "koc_ops",
+ "name": "koc-sample-pipeline",
+ "page_name": "koc-sample-pipeline",
+ "roles": [{"role": "KOC Manager"}, {"role": "KOC User"}, {"role": "KOC Warehouse"}, {"role": "KOC QC"}],
+ "standard": "Yes",
+ "title": "KOC Sample Pipeline"
+}

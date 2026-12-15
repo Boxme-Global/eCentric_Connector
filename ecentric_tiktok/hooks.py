@@ -1,0 +1,37 @@
+app_name = "ecentric_tiktok"
+app_title = "eCentric TikTok Connector"
+app_publisher = "eCentric"
+app_description = "Thin TikTok Shop multi-app connector, cost guard, Excel I/O, and KOC Desk shells."
+app_email = "tech@ecentric.vn"
+app_license = "MIT"
+
+app_include_css = ["/assets/ecentric_tiktok/css/ecentric-tokens.css"]
+
+doc_events = {
+    "KOC Creator": {
+        "before_save": "ecentric_tiktok.audiences.tasks.koc_creator_before_save",
+        "after_insert": "ecentric_tiktok.audiences.tasks.koc_creator_after_change",
+        "on_update": "ecentric_tiktok.audiences.tasks.koc_creator_after_change",
+    },
+    "KOC Blacklist": {
+        "validate": "ecentric_tiktok.audiences.tasks.koc_blacklist_validate",
+        "after_insert": "ecentric_tiktok.audiences.tasks.koc_blacklist_after_change",
+        "on_update": "ecentric_tiktok.audiences.tasks.koc_blacklist_after_change",
+        "on_trash": "ecentric_tiktok.audiences.tasks.koc_blacklist_after_change",
+    },
+}
+
+permission_query_conditions = {
+    "KOC Creator": "ecentric_tiktok.audiences.tasks.koc_creator_permission_query",
+}
+
+scheduler_events = {
+    "cron": {
+        "*/15 * * * *": ["ecentric_tiktok.tiktok.token_vault.refresh_expiring_tokens"],
+        "*/30 * * * *": ["ecentric_tiktok.tiktok.gateway.sync_orders_4_realms"],
+        "0 * * * *": [
+            "ecentric_tiktok.tiktok.gateway.sync_shoppable_video_stats",
+            "ecentric_tiktok.audiences.tasks.refresh_segment_counts",
+        ],
+    }
+}

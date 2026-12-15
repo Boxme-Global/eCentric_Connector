@@ -1,0 +1,286 @@
+/**
+ * eCentric Official Design System — CSS Custom Properties & Ergonomic Reading Primitives (v1.1)
+ * Source of truth: https://ecentric.vn
+ * Ergonomic Tuning: Neutral high-legibility reading inks (#1E293B / #334155 / #475569 / #526075)
+ * + Be Vietnam Pro Vietnamese-first font stack + low-glare #F3F5F8 workspace canvas for 8-hour comfort.
+ * DO NOT hardcode generic Indigo/Violet (#4F46E5) or faint washed-out text-slate-400 anywhere.
+ */
+
+:root {
+  /* 1. Brand Primitives (from ecentric.vn) */
+  --ec-navy-50: #F5F7FF;
+  --ec-navy-100: #E8EDFF;
+  --ec-navy-200: #CFD9FF;
+  --ec-navy-300: #A5B7F8;
+  --ec-navy-400: #6C7FD8;
+  --ec-navy-500: #3B4EB8;
+  --ec-navy-600: #243594;
+  --ec-navy-700: #1E256C;
+  --ec-navy-800: #131F62;
+  --ec-navy-900: #000A40;
+  --ec-navy-950: #000629;
+
+  --ec-gold-50: #FFF8E8;
+  --ec-gold-100: #FFF4CC;
+  --ec-gold-200: #FFE88A;
+  --ec-gold-300: #FFDC5C;
+  --ec-gold-400: #FFD338;
+  --ec-gold-500: #FFC700;
+  --ec-gold-600: #E6B400;
+  --ec-gold-700: #B88900;
+  --ec-gold-800: #8A6400; /* WCAG AA 5.38:1 on white */
+  --ec-gold-900: #7A5800; /* WCAG AA 6.15:1 on warm cream */
+
+  /* 2. Ergonomic Reading Text Tokens (Comfort Sweet Spot: 6.1:1 -> 14.6:1, zero blue halation) */
+  --ec-text-brand: #000A40;     /* Reserved for top-level Brand/Page H1 titles */
+  --ec-text-primary: #1E293B;   /* Primary data, @handles, KPI values, inputs (14.6:1) */
+  --ec-text-body: #334155;      /* Table data cells, chat messages, body copy (10.35:1) */
+  --ec-text-secondary: #475569; /* Form labels, table headers, nav items, subcopy (7.58:1 AAA) */
+  --ec-text-muted: #526075;     /* Denominators (/ 160 video), timestamps, helper text (6.39:1 AA+) */
+
+  /* 3. Low-Glare Surfaces & Borders */
+  --ec-bg-canvas: #F3F5F8;
+  --ec-bg-subtle: #F8FAFC;
+  --ec-bg-surface: #FFFFFF;
+  --ec-bg-periwinkle: #F5F7FF;
+  --ec-bg-warm: #FFF8E8;
+  --ec-bg-dark: #000A40;
+
+  --ec-primary: #000A40;
+  --ec-primary-interactive: #131F62;
+  --ec-primary-interactive-hover: #1D2C7D;
+  --ec-accent: #FFC700;
+  --ec-accent-hover: #E6B400;
+  --ec-accent-ink: #000A40;
+
+  --ec-border-subtle: #EDF1F6;
+  --ec-border-default: #DCE3EC;
+  --ec-border-navy: rgba(0, 10, 64, 0.12);
+
+  /* 4. Calm High-Legibility Status Tokens (7.0:1+ AAA text, zero neon vibration) */
+  --ec-success-bg: #ECFDF5;
+  --ec-success-border: #A7F3D0;
+  --ec-success-text: #065F46;
+
+  --ec-warning-bg: #FFFBEB;
+  --ec-warning-border: #FDE68A;
+  --ec-warning-text: #92400E;
+
+  --ec-danger-bg: #FFF1F2;
+  --ec-danger-border: #FECDD3;
+  --ec-danger-text: #9F1239;
+
+  /* 5. Vietnamese-First Typography Stack */
+  --ec-font-sans: 'Be Vietnam Pro', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --ec-font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --ec-shadow-card: 0 10px 26px -20px rgba(15, 23, 42, 0.22);
+  --ec-shadow-gold: 0 8px 20px -8px rgba(222, 160, 0, 0.45);
+  --ec-shadow-tip: 0 10px 25px rgba(15, 23, 42, 0.26);
+}
+
+body {
+  font-family: var(--ec-font-sans);
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--ec-text-body);
+  background: var(--ec-bg-canvas);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1 {
+  color: var(--ec-text-brand);
+  letter-spacing: -0.01em;
+}
+
+h2, h3, h4 {
+  color: var(--ec-text-primary);
+  letter-spacing: -0.005em;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--ec-text-muted) !important;
+  opacity: 1;
+}
+
+code, pre, .ec-mono {
+  font-family: var(--ec-font-mono);
+}
+
+th {
+  font-weight: 600;
+  color: var(--ec-text-secondary);
+  white-space: nowrap;
+}
+
+/* Prevent awkward line-wraps inside table cells, badges, pills, and buttons */
+td button,
+td a,
+td code,
+td span[class*="rounded"],
+.ec-btn-gold,
+.ec-btn-navy,
+.ec-nowrap {
+  white-space: nowrap;
+}
+
+/* Material Symbols alignment */
+.material-symbols-outlined {
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+  font-size: 19px;
+  line-height: 1;
+  vertical-align: middle;
+}
+.icon-fill {
+  font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+}
+
+/* Brand Component Primitives */
+.ec-btn-gold {
+  background-color: var(--ec-accent);
+  color: var(--ec-accent-ink);
+  font-weight: 600;
+  transition: background-color 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
+  box-shadow: 0 1px 2px rgba(0, 10, 64, 0.08);
+}
+.ec-btn-gold:hover {
+  background-color: var(--ec-accent-hover);
+  box-shadow: var(--ec-shadow-gold);
+}
+.ec-btn-gold:active {
+  transform: scale(0.99);
+}
+
+.ec-btn-navy {
+  background-color: var(--ec-primary-interactive);
+  color: #FFFFFF;
+  font-weight: 500;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+.ec-btn-navy:hover {
+  background-color: var(--ec-primary-interactive-hover);
+}
+.ec-btn-navy:active {
+  transform: scale(0.99);
+}
+
+/* Active Sidebar Navigation Item: Soft tint + Neutral high-clarity ink + eCentric Gold indicator bar */
+.ec-nav-active {
+  position: relative;
+  background-color: var(--ec-navy-50);
+  color: var(--ec-navy-900);
+  font-weight: 600;
+}
+.ec-nav-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3.5px;
+  border-radius: 0 3px 3px 0;
+  background-color: var(--ec-gold-500);
+}
+
+/* Interactive Clean Tooltip */
+.ec-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  color: var(--ec-text-muted);
+  cursor: help;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+.ec-tip:hover,
+.ec-tip:focus-visible {
+  color: var(--ec-navy-900);
+  background: var(--ec-gold-100);
+}
+.ec-tip::after {
+  content: attr(data-tip);
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 240px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: #1E293B;
+  border: 1px solid #334155;
+  color: #F8FAFC;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
+  box-shadow: var(--ec-shadow-tip);
+  pointer-events: none;
+  z-index: 100;
+}
+.ec-tip.tip-right::after {
+  left: 0;
+  transform: none;
+}
+.ec-tip.tip-left::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.ec-tip:hover::after,
+.ec-tip:focus-visible::after {
+  display: block;
+}
+
+/* Form Controls & Focus States */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--ec-primary-interactive);
+}
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+*:focus-visible {
+  outline: 2px solid var(--ec-primary-interactive) !important;
+  outline-offset: 2px !important;
+}
+
+/* Zero-FOUC Deterministic Brand & Ergonomic Reading Utilities */
+.bg-ec-canvas { background-color: var(--ec-bg-canvas); }
+.text-ecink-primary { color: var(--ec-text-primary); }
+.text-ecink-body { color: var(--ec-text-body); }
+.text-ecink-secondary { color: var(--ec-text-secondary); }
+.text-ecink-muted { color: var(--ec-text-muted); }
+
+.bg-ecnavy-900 { background-color: var(--ec-navy-900); }
+.bg-ecnavy-800 { background-color: var(--ec-navy-800); }
+.bg-ecnavy-100 { background-color: var(--ec-navy-100); }
+.bg-ecnavy-50 { background-color: var(--ec-navy-50); }
+.text-ecnavy-900 { color: var(--ec-navy-900); }
+.text-ecnavy-800 { color: var(--ec-navy-800); }
+.border-ecnavy-900 { border-color: var(--ec-navy-900); }
+.border-ecnavy-800 { border-color: var(--ec-navy-800); }
+.border-ecnavy-700 { border-color: var(--ec-navy-700); }
+.border-ecnavy-200 { border-color: var(--ec-navy-200); }
+.border-ecnavy-100 { border-color: var(--ec-navy-100); }
+
+.bg-ecgold-500 { background-color: var(--ec-gold-500); }
+.bg-ecgold-200 { background-color: var(--ec-gold-200); }
+.bg-ecgold-100 { background-color: var(--ec-gold-100); }
+.bg-ecgold-50 { background-color: var(--ec-gold-50); }
+.text-ecgold-500 { color: var(--ec-gold-500); }
+.text-ecgold-400 { color: var(--ec-gold-400); }
+.border-ecgold-500 { border-color: var(--ec-gold-500); }
+.border-ecgold-400 { border-color: var(--ec-gold-400); }
+.border-ecgold-200 { border-color: var(--ec-gold-200); }

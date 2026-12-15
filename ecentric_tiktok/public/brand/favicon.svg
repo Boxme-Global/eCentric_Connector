@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" role="img" aria-label="eCentric icon">
+  <rect width="512" height="512" rx="116" fill="#000A40"/>
+  <rect x="6" y="6" width="500" height="500" rx="110" stroke="#1E256C" stroke-width="12" stroke-opacity="0.55"/>
+  <g transform="translate(86, 86) scale(0.8995)">
+    <path d="M 368.93 243.5 L 189 243.5 A 54.5 54.5 0 1 1 241.54 174.5 L 306.61 174.5 A 118.5 118.5 0 1 0 189 307.5 L 334.95 307.5 A 188 188 0 1 1 368.93 243.5 Z" fill="#FFC700"/>
+  </g>
+</svg>

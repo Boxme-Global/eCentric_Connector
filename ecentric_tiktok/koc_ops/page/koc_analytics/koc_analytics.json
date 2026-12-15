@@ -1,0 +1,12 @@
+{
+ "content": null,
+ "creation": "2026-12-15 00:00:00",
+ "docstatus": 0,
+ "doctype": "Page",
+ "module": "koc_ops",
+ "name": "koc-analytics",
+ "page_name": "koc-analytics",
+ "roles": [{"role": "KOC Manager"}, {"role": "KOC User"}, {"role": "KOC Viewer"}, {"role": "KOC Finance"}],
+ "standard": "Yes",
+ "title": "KOC Analytics"
+}

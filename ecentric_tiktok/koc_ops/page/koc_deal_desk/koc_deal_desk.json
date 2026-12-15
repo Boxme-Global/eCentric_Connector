@@ -1,0 +1,12 @@
+{
+ "content": null,
+ "creation": "2026-12-15 00:00:00",
+ "docstatus": 0,
+ "doctype": "Page",
+ "module": "koc_ops",
+ "name": "koc-deal-desk",
+ "page_name": "koc-deal-desk",
+ "roles": [{"role": "KOC Manager"}, {"role": "KOC User"}, {"role": "KOC Viewer"}],
+ "standard": "Yes",
+ "title": "KOC Deal Desk"
+}

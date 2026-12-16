@@ -5,7 +5,22 @@ import time
 
 import frappe
 
-from .ai import analyze_audience_aggregates, define_segment_with_ai
+from .ai import (
+    ANALYSIS_MAX_TOKENS,
+    DECISION_MAX_TOKENS,
+    GEMINI_ANALYSIS_MODELS,
+    GEMINI_DECISION_MODELS,
+    MAX_PROMPT_CHARS,
+    OPENROUTER_ANALYSIS_MODELS,
+    OPENROUTER_DECISION_MODELS,
+    USER_BURST_PER_MIN,
+    USER_COOLDOWN_SECONDS,
+    AIGuardrailStore,
+    analyze_audience_aggregates,
+    define_segment_with_ai,
+    resolve_ai_runtime_config,
+    test_ai_connection,
+)
 from .compiler import SegmentDefinitionError, compile_segment_where, validate_segment_definition
 from .normalize import classify_search_query, parse_bulk_identifiers
 from .registry import serialize_field_catalog_for_ui
@@ -806,11 +821,76 @@ def manage_blacklist(action="add", scope="Shop", creator="", handle="", tiktok_s
     return doc.as_dict()
 
 
+def _load_ai_context():
+    settings_doc = {}
+    try:
+        getter = getattr(frappe, "get_cached_doc", None) or getattr(frappe, "get_doc", None)
+        if getter:
+            doc = getter("KOC Settings", "KOC Settings")
+            if doc:
+                settings_doc = doc.as_dict() if hasattr(doc, "as_dict") else dict(doc)
+    except Exception:
+        settings_doc = {}
+
+    runtime_cfg = resolve_ai_runtime_config(getattr(frappe, "conf", {}) or {}, settings_doc=settings_doc)
+    cache_fn = getattr(frappe, "cache", None)
+    guard_store = AIGuardrailStore(cache_fn() if callable(cache_fn) else None)
+    return runtime_cfg, guard_store
+
+
+@frappe.whitelist()
+def get_ai_status():
+    """Return safe AI configuration & spending quota status (NEVER returns raw API tokens)."""
+    user = _assert_internal_ops_user()
+    can_manage = is_manager_user(user)
+    can_invoke = bool(set(frappe.get_roles(user)) & OPS_WRITE_ROLES)
+    runtime_cfg, guard_store = _load_ai_context()
+    return {
+        "provider": runtime_cfg["provider"],
+        "configured": runtime_cfg["configured"],
+        "key_fingerprint": runtime_cfg["key_fingerprint"] if can_manage else "",
+        "kill_switch": runtime_cfg["kill_switch"],
+        "analysis_model": runtime_cfg["analysis_model"],
+        "decision_model": runtime_cfg["decision_model"],
+        "enable_batch_cache": runtime_cfg["enable_batch_cache"],
+        "fallback_heuristic": runtime_cfg["fallback_heuristic"],
+        "allowlists": {
+            "openrouter_analysis": list(OPENROUTER_ANALYSIS_MODELS),
+            "openrouter_decision": list(OPENROUTER_DECISION_MODELS),
+            "gemini_analysis": list(GEMINI_ANALYSIS_MODELS),
+            "gemini_decision": list(GEMINI_DECISION_MODELS),
+        },
+        "limits": {
+            "max_prompt_chars": MAX_PROMPT_CHARS,
+            "decision_max_tokens": DECISION_MAX_TOKENS,
+            "analysis_max_tokens": ANALYSIS_MAX_TOKENS,
+            "user_burst_per_min": USER_BURST_PER_MIN,
+            "user_cooldown_seconds": USER_COOLDOWN_SECONDS,
+            "daily_budget_usd": runtime_cfg["daily_budget_usd"],
+            "max_calls_per_user_day": runtime_cfg["max_calls_per_user_day"],
+            "max_calls_per_site_day": runtime_cfg["max_calls_per_site_day"],
+        },
+        "quota": guard_store.get_quota_snapshot(user, runtime_cfg),
+        "can_manage": can_manage,
+        "can_invoke_ai": can_invoke,
+    }
+
+
+@frappe.whitelist()
+def test_ai_provider_connection():
+    """Run zero-token provider auth probe (Manager-only; never exposes raw API token)."""
+    user = _assert_internal_ops_user()
+    if not is_manager_user(user):
+        frappe.throw(frappe._("Only KOC Managers can test AI provider connections."), frappe.PermissionError)
+    runtime_cfg, _ = _load_ai_context()
+    return test_ai_connection(runtime_cfg)
+
+
 @frappe.whitelist()
 def ai_define_segment(entity_type="KOC", prompt_text="", campaign_name="", shop_name=""):
-    """Generate validated SegmentDefinitionV2 from natural language (Gemini or heuristic fallback, 0% PII)."""
-    _assert_internal_ops_user()
-    api_key = frappe.conf.get("gemini_api_key") or ""
+    """Generate validated SegmentDefinitionV2 from natural language (Site Config + Guardrails + heuristic fallback, 0% PII)."""
+    user = _assert_ops_write_user()
+    runtime_cfg, guard_store = _load_ai_context()
     campaign_ctx = None
     if campaign_name and frappe.db.exists("KOC Campaign", campaign_name):
         c = frappe.get_doc("KOC Campaign", campaign_name)
@@ -826,16 +906,19 @@ def ai_define_segment(entity_type="KOC", prompt_text="", campaign_name="", shop_
     return define_segment_with_ai(
         entity_type=entity_type,
         prompt_text=prompt_text,
-        api_key=api_key,
         campaign_ctx=campaign_ctx,
         province_coverage_pct=prov_pct,
+        runtime_cfg=runtime_cfg,
+        guard_store=guard_store,
+        user=user,
     )
 
 
 @frappe.whitelist()
 def ai_analyze_audience(segment_name):
     """Compute non-PII SQL GROUP BY aggregates and return AI insight + up to 3 refinement rules."""
-    user = _assert_internal_ops_user()
+    user = _assert_ops_write_user()
+    runtime_cfg, guard_store = _load_ai_context()
     seg = frappe.get_doc("KOC Segment", segment_name)
     ent = seg.get("entity_type") or "KOC"
     if seg.get("audience_mode") == "List":
@@ -889,7 +972,13 @@ def ai_analyze_audience(segment_name):
         )
         agg["top_category_group"] = (top_cat[0].get("category_group") if top_cat else "") or "Mixed"
 
-    return analyze_audience_aggregates(ent, agg, api_key=frappe.conf.get("gemini_api_key") or "")
+    return analyze_audience_aggregates(
+        ent,
+        agg,
+        runtime_cfg=runtime_cfg,
+        guard_store=guard_store,
+        user=user,
+    )
 
 
 @frappe.whitelist()

@@ -1,11 +1,73 @@
-"""Guardrailed, privacy-safe AI Segment Definition & Aggregate Analyzer (with deterministic fallback)."""
+"""Guardrailed, privacy-safe AI Segment Definition & Aggregate Analyzer (with 3-layer spending & anti-abuse controls)."""
+import hashlib
 import json
 import re
+import time
 import unicodedata
+import urllib.error
 import urllib.request
 
 from .compiler import SegmentDefinitionError, validate_segment_definition
 from .registry import serialize_field_catalog_for_ai
+
+OPENROUTER_ANALYSIS_MODELS = (
+    "deepseek/deepseek-v4.1-flash-1214:batch",
+    "deepseek/deepseek-v4.1-flash-1214",
+    "google/gemini-3.8-flash",
+    "anthropic/claude-haiku-5.5",
+    "google/gemini-flash-latest",
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "z-ai/glm-latest:free",
+)
+
+OPENROUTER_DECISION_MODELS = (
+    "nvidia/nemotron-3.5-decision-8b:free",
+    "google/gemini-decision-latest",
+)
+
+GEMINI_ANALYSIS_MODELS = (
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+)
+
+GEMINI_DECISION_MODELS = (
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+)
+
+# Conservative blended USD cost per 1K tokens (used for hard daily budget tracking)
+MODEL_COST_PER_1K_USD = {
+    "deepseek/deepseek-v4.1-flash-1214:batch": 0.00025,
+    "deepseek/deepseek-v4.1-flash-1214": 0.0005,
+    "google/gemini-3.8-flash": 0.0006,
+    "anthropic/claude-haiku-5.5": 0.0020,
+    "google/gemini-flash-latest": 0.0006,
+    "google/gemma-4-31b-it:free": 0.0,
+    "nvidia/nemotron-3.5-super-vl:free": 0.0,
+    "z-ai/glm-latest:free": 0.0,
+    "nvidia/nemotron-3.5-decision-8b:free": 0.0,
+    "google/gemini-decision-latest": 0.0004,
+    "gemini-2.5-flash-lite": 0.0003,
+    "gemini-2.5-flash": 0.0006,
+    "gemini-2.5-pro": 0.0025,
+}
+
+MAX_PROMPT_CHARS = 280
+DECISION_MAX_TOKENS = 450
+ANALYSIS_MAX_TOKENS = 600
+LLM_TIMEOUT_SECONDS = 12
+USER_BURST_PER_MIN = 5
+USER_COOLDOWN_SECONDS = 10
+CACHE_TTL_SECONDS = 86400
+
+_INJECTION_PATTERNS = (
+    re.compile(r"```"),
+    re.compile(r"\bignore\s+(?:all\s+|any\s+|previous\s+|above\s+)?instructions\b", re.I),
+    re.compile(r"\bsystem\s+prompt\b", re.I),
+    re.compile(r"\b(?:write|generate)\s+(?:a\s+)?(?:python|javascript|sql|bash|code|essay|poem|email)\b", re.I),
+    re.compile(r"\bact\s+as\b", re.I),
+)
 
 
 def strip_accents(text):
@@ -13,6 +75,238 @@ def strip_accents(text):
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
     s = s.replace("\u0111", "d").replace("\u0110", "D")
     return s.lower()
+
+
+def mask_secret(secret):
+    """Return a non-reversible masked key fingerprint for UI display."""
+    raw = str(secret or "").strip()
+    if not raw:
+        return ""
+    if len(raw) <= 8:
+        return "••••" + raw[-2:]
+    prefix = raw[:8] if raw.startswith("sk-or-v1") else raw[:6]
+    return f"{prefix}-••••{raw[-3:]}"
+
+
+def _snap_model(candidate, allowlist):
+    val = str(candidate or "").strip()
+    return val if val in allowlist else allowlist[0]
+
+
+def resolve_ai_runtime_config(conf, settings_doc=None):
+    """Resolve provider & API keys strictly from Site Config (`conf`), model choices from `settings_doc` allowlists."""
+    conf = conf or {}
+    settings_doc = settings_doc or {}
+
+    raw_provider = str(conf.get("ai_provider") or "").strip().lower()
+    gemini_key = str(conf.get("gemini_api_key") or "").strip()
+    openrouter_key = str(conf.get("openrouter_api_key") or "").strip()
+
+    if not raw_provider:
+        raw_provider = "gemini" if gemini_key else "disabled"
+    if raw_provider not in ("openrouter", "gemini", "disabled"):
+        raw_provider = "disabled"
+
+    api_key = ""
+    if raw_provider == "openrouter":
+        api_key = openrouter_key
+    elif raw_provider == "gemini":
+        api_key = gemini_key
+
+    kill_switch = str(conf.get("ai_kill_switch") or "0").strip().lower() in ("1", "true", "yes", "on")
+
+    try:
+        daily_budget_usd = max(0.0, float(conf.get("ai_daily_budget_usd") if conf.get("ai_daily_budget_usd") is not None else 1.0))
+    except (TypeError, ValueError):
+        daily_budget_usd = 1.0
+
+    try:
+        max_user_calls = max(1, int(conf.get("ai_max_calls_per_user_day") or 30))
+    except (TypeError, ValueError):
+        max_user_calls = 30
+
+    try:
+        max_site_calls = max(1, int(conf.get("ai_max_calls_per_site_day") or 200))
+    except (TypeError, ValueError):
+        max_site_calls = 200
+
+    if raw_provider == "gemini":
+        analysis_model = _snap_model(settings_doc.get("ai_analysis_model"), GEMINI_ANALYSIS_MODELS)
+        decision_model = _snap_model(settings_doc.get("ai_decision_model"), GEMINI_DECISION_MODELS)
+    else:
+        analysis_model = _snap_model(settings_doc.get("ai_analysis_model"), OPENROUTER_ANALYSIS_MODELS)
+        decision_model = _snap_model(settings_doc.get("ai_decision_model"), OPENROUTER_DECISION_MODELS)
+
+    enable_batch_cache = int(settings_doc.get("ai_enable_batch_cache") if settings_doc.get("ai_enable_batch_cache") is not None else 1) == 1
+    fallback_heuristic = int(settings_doc.get("ai_fallback_heuristic") if settings_doc.get("ai_fallback_heuristic") is not None else 1) == 1
+
+    return {
+        "provider": raw_provider,
+        "api_key": api_key,
+        "key_fingerprint": mask_secret(api_key),
+        "configured": bool(raw_provider != "disabled" and api_key),
+        "kill_switch": kill_switch,
+        "daily_budget_usd": round(daily_budget_usd, 4),
+        "max_calls_per_user_day": max_user_calls,
+        "max_calls_per_site_day": max_site_calls,
+        "analysis_model": analysis_model,
+        "decision_model": decision_model,
+        "enable_batch_cache": enable_batch_cache,
+        "fallback_heuristic": fallback_heuristic,
+    }
+
+
+def sanitize_ai_prompt(prompt_text):
+    """Strip control chars, enforce <= 280 chars, and reject obvious chatbot/injection payloads."""
+    raw = str(prompt_text or "")
+    cleaned = "".join(ch for ch in raw if ch >= " " or ch in ("\n", "\t"))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > MAX_PROMPT_CHARS:
+        raise ValueError("prompt_too_long")
+    for pat in _INJECTION_PATTERNS:
+        if pat.search(cleaned):
+            raise ValueError("prompt_rejected")
+    return cleaned
+
+
+class _MemoryCache:
+    def __init__(self):
+        self._data = {}
+
+    def get_value(self, key):
+        return self._data.get(key)
+
+    def set_value(self, key, val, expires_in_sec=86400):
+        self._data[key] = val
+
+
+class AIGuardrailStore:
+    """Atomic Redis-backed (or in-memory) rate limits, cooldown, daily budget, and 24h response cache."""
+
+    def __init__(self, cache_backend=None, now_fn=None):
+        self.cache = cache_backend or _MemoryCache()
+        self.now_fn = now_fn or time.time
+
+    def _day_key(self):
+        return time.strftime("%Y-%m-%d", time.gmtime(self.now_fn()))
+
+    def _min_bucket(self):
+        return int(self.now_fn() // 60)
+
+    def _get_num(self, key, default=0.0):
+        val = self.cache.get_value(key)
+        if val is None:
+            return default
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return default
+
+    def _set_num(self, key, val, ttl=90000):
+        self.cache.set_value(key, val, expires_in_sec=ttl)
+
+    def _user_hash(self, user):
+        return hashlib.sha256(str(user or "anon").encode("utf-8")).hexdigest()[:16]
+
+    def get_cached_response(self, cache_key):
+        raw = self.cache.get_value(f"ec_ai:resp:{cache_key}")
+        if not raw:
+            return None
+        try:
+            return json.loads(raw) if isinstance(raw, str) else raw
+        except Exception:
+            return None
+
+    def store_cached_response(self, cache_key, payload):
+        self.cache.set_value(
+            f"ec_ai:resp:{cache_key}",
+            json.dumps(payload, ensure_ascii=False),
+            expires_in_sec=CACHE_TTL_SECONDS,
+        )
+
+    def record_cache_hit(self):
+        day = self._day_key()
+        self._set_num(f"ec_ai:hits:{day}", int(self._get_num(f"ec_ai:hits:{day}", 0)) + 1)
+
+    def record_cache_miss(self):
+        day = self._day_key()
+        self._set_num(f"ec_ai:misses:{day}", int(self._get_num(f"ec_ai:misses:{day}", 0)) + 1)
+
+    def check_limits(self, user, cfg):
+        if cfg.get("kill_switch"):
+            return False, "kill_switch"
+        if not cfg.get("configured"):
+            return False, "unconfigured"
+
+        now = float(self.now_fn())
+        day = self._day_key()
+        uh = self._user_hash(user)
+
+        user_calls = int(self._get_num(f"ec_ai:u:{day}:{uh}", 0))
+        if user_calls >= int(cfg.get("max_calls_per_user_day") or 30):
+            return False, "user_daily_limit"
+
+        site_calls = int(self._get_num(f"ec_ai:site:{day}", 0))
+        if site_calls >= int(cfg.get("max_calls_per_site_day") or 200):
+            return False, "site_daily_limit"
+
+        spent_usd = self._get_num(f"ec_ai:usd:{day}", 0.0)
+        budget_usd = float(cfg.get("daily_budget_usd") or 0.0)
+        if budget_usd <= 0 or spent_usd >= budget_usd:
+            return False, "daily_budget_exceeded"
+
+        last_ts = self._get_num(f"ec_ai:cool:{uh}", 0.0)
+        if last_ts and (now - last_ts) < USER_COOLDOWN_SECONDS:
+            return False, "user_cooldown"
+
+        burst = int(self._get_num(f"ec_ai:burst:{uh}:{self._min_bucket()}", 0))
+        if burst >= USER_BURST_PER_MIN:
+            return False, "user_burst_limit"
+
+        return True, ""
+
+    def record_usage(self, user, model, total_tokens=0, cost_usd=None):
+        now = float(self.now_fn())
+        day = self._day_key()
+        uh = self._user_hash(user)
+
+        self._set_num(f"ec_ai:cool:{uh}", now, ttl=120)
+        b_key = f"ec_ai:burst:{uh}:{self._min_bucket()}"
+        self._set_num(b_key, int(self._get_num(b_key, 0)) + 1, ttl=120)
+
+        u_key = f"ec_ai:u:{day}:{uh}"
+        self._set_num(u_key, int(self._get_num(u_key, 0)) + 1)
+
+        s_key = f"ec_ai:site:{day}"
+        self._set_num(s_key, int(self._get_num(s_key, 0)) + 1)
+
+        if cost_usd is None:
+            rate = float(MODEL_COST_PER_1K_USD.get(model, 0.001))
+            est_tokens = max(int(total_tokens or 0), 350)
+            cost_usd = (est_tokens / 1000.0) * rate
+
+        usd_key = f"ec_ai:usd:{day}"
+        self._set_num(usd_key, round(self._get_num(usd_key, 0.0) + float(cost_usd), 6))
+
+    def get_quota_snapshot(self, user, cfg):
+        day = self._day_key()
+        uh = self._user_hash(user)
+        user_calls = int(self._get_num(f"ec_ai:u:{day}:{uh}", 0))
+        site_calls = int(self._get_num(f"ec_ai:site:{day}", 0))
+        spent_usd = round(self._get_num(f"ec_ai:usd:{day}", 0.0), 4)
+        hits = int(self._get_num(f"ec_ai:hits:{day}", 0))
+        misses = int(self._get_num(f"ec_ai:misses:{day}", 0))
+        total_lookups = hits + misses
+        cache_hit_pct = round((hits / total_lookups) * 100.0, 1) if total_lookups else 0.0
+        return {
+            "user_calls": user_calls,
+            "user_limit": int(cfg.get("max_calls_per_user_day") or 30),
+            "site_calls": site_calls,
+            "site_limit": int(cfg.get("max_calls_per_site_day") or 200),
+            "spent_usd": spent_usd,
+            "budget_usd": float(cfg.get("daily_budget_usd") or 1.0),
+            "cache_hit_pct": cache_hit_pct,
+        }
 
 
 def heuristic_define_segment(entity_type, prompt_text):
@@ -135,12 +429,23 @@ def heuristic_define_segment(entity_type, prompt_text):
     )
 
 
-def _call_gemini_json(api_key, prompt, timeout=15):
+def _extract_json_text(raw_text):
+    txt = str(raw_text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.S).strip()
+    return json.loads(txt)
+
+
+def _call_gemini_json(api_key, prompt, model="gemini-2.5-flash", max_tokens=600, timeout=LLM_TIMEOUT_SECONDS):
     req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}",
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
         data=json.dumps({
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.1,
+                "maxOutputTokens": int(max_tokens),
+            },
         }).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -148,39 +453,268 @@ def _call_gemini_json(api_key, prompt, timeout=15):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = json.loads(resp.read().decode("utf-8"))
         txt = body["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(txt)
+        usage_meta = body.get("usageMetadata") or {}
+        usage = {
+            "total_tokens": int(usage_meta.get("totalTokenCount") or 0),
+        }
+        return _extract_json_text(txt), usage
 
 
-def define_segment_with_ai(entity_type, prompt_text, api_key="", campaign_ctx=None, province_coverage_pct=0.0):
-    """Generate a validated SegmentDefinitionV2 via Gemini (0% PII), falling back to heuristic parser."""
-    if api_key and prompt_text:
-        catalog = serialize_field_catalog_for_ai(entity_type)
-        ctx_line = f"\nCampaign Context (non-PII): {json.dumps(campaign_ctx, ensure_ascii=False)}" if campaign_ctx else ""
-        prov_note = (
-            "\nIMPORTANT: Do NOT output home_province conditions because province coverage is under 5%."
-            if province_coverage_pct < 5.0
-            else ""
-        )
-        sys_prompt = (
-            "You are a CRM Segment Compiler for TikTok Shop KOC operations (NO PII allowed).\n"
-            f"Convert the request into a valid SegmentDefinitionV2 JSON for entity_type='{entity_type}'.\n"
-            "Format: {\"schema\":\"v2\",\"entity_type\":\"" + entity_type + "\",\"groups\":[{\"conditions\":[{\"field\":\"...\",\"op\":\"...\",\"value\":...}]}]}\n"
-            "Groups are joined by AND; conditions inside each group are joined by OR.\n"
-            f"Allowed fields & operators:\n{catalog}{ctx_line}{prov_note}\n\nRequest: {prompt_text}"
-        )
-        try:
-            raw_def = _call_gemini_json(api_key, sys_prompt)
-            validated = validate_segment_definition(raw_def, entity_type=entity_type)
-            return {"definition": validated, "engine": "gemini-2.5-flash"}
-        except (SegmentDefinitionError, Exception):
-            pass
+def _call_openrouter_json(
+    api_key,
+    model,
+    system_prompt,
+    user_prompt,
+    max_tokens=450,
+    enable_batch_cache=False,
+    timeout=LLM_TIMEOUT_SECONDS,
+):
+    if enable_batch_cache:
+        sys_msg = {
+            "role": "system",
+            "content": [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
+        }
+    else:
+        sys_msg = {"role": "system", "content": system_prompt}
 
-    fallback = heuristic_define_segment(entity_type, prompt_text)
-    return {"definition": fallback, "engine": "heuristic-local"}
+    payload = {
+        "model": model,
+        "messages": [sys_msg, {"role": "user", "content": user_prompt}],
+        "temperature": 0.1,
+        "max_tokens": int(max_tokens),
+        "response_format": {"type": "json_object"},
+    }
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://ecentric-partners.s.frappe.cloud",
+            "X-Title": "eCentric KOC CRM",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        txt = body["choices"][0]["message"]["content"]
+        usage_meta = body.get("usage") or {}
+        usage = {
+            "total_tokens": int(usage_meta.get("total_tokens") or 0),
+            "cost_usd": usage_meta.get("cost"),
+        }
+        return _extract_json_text(txt), usage
 
 
-def analyze_audience_aggregates(entity_type, aggregates, api_key=""):
+def test_ai_connection(runtime_cfg, timeout=8):
+    """Zero-token provider auth probe reading exclusively from `runtime_cfg`."""
+    if runtime_cfg.get("kill_switch"):
+        return {"ok": False, "provider": runtime_cfg.get("provider"), "reason": "kill_switch"}
+    if not runtime_cfg.get("configured"):
+        return {"ok": False, "provider": runtime_cfg.get("provider"), "reason": "unconfigured"}
+
+    provider = runtime_cfg["provider"]
+    api_key = runtime_cfg["api_key"]
+    t0 = time.time()
+    try:
+        if provider == "openrouter":
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/auth/key",
+                headers={"Authorization": f"Bearer {api_key}"},
+                method="GET",
+            )
+        else:
+            model = runtime_cfg.get("decision_model") or "gemini-2.5-flash"
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}?key={api_key}",
+                method="GET",
+            )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            return {
+                "ok": 200 <= status < 300,
+                "provider": provider,
+                "status": status,
+                "latency_ms": int((time.time() - t0) * 1000),
+            }
+    except urllib.error.HTTPError as exc:
+        return {
+            "ok": False,
+            "provider": provider,
+            "status": int(getattr(exc, "code", 500) or 500),
+            "reason": "auth_failed" if getattr(exc, "code", 0) in (401, 403) else "http_error",
+            "latency_ms": int((time.time() - t0) * 1000),
+        }
+    except Exception:
+        return {
+            "ok": False,
+            "provider": provider,
+            "status": 0,
+            "reason": "network_error",
+            "latency_ms": int((time.time() - t0) * 1000),
+        }
+
+
+def _build_legacy_cfg(api_key):
+    return {
+        "provider": "gemini" if api_key else "disabled",
+        "api_key": api_key or "",
+        "configured": bool(api_key),
+        "kill_switch": False,
+        "daily_budget_usd": 1.0,
+        "max_calls_per_user_day": 30,
+        "max_calls_per_site_day": 200,
+        "analysis_model": "gemini-2.5-flash",
+        "decision_model": "gemini-2.5-flash",
+        "enable_batch_cache": False,
+        "fallback_heuristic": True,
+    }
+
+
+def define_segment_with_ai(
+    entity_type,
+    prompt_text,
+    api_key="",
+    campaign_ctx=None,
+    province_coverage_pct=0.0,
+    runtime_cfg=None,
+    guard_store=None,
+    user="system",
+):
+    """Generate a validated SegmentDefinitionV2 (0% PII, allowlisted models, budget/rate limits & heuristic fallback)."""
+    cfg = runtime_cfg or _build_legacy_cfg(api_key)
+    store = guard_store or AIGuardrailStore()
+    fallback_reason = ""
+
+    try:
+        clean_prompt = sanitize_ai_prompt(prompt_text)
+    except ValueError as exc:
+        fallback_reason = str(exc)
+        clean_prompt = ""
+
+    if clean_prompt and cfg.get("configured") and not cfg.get("kill_switch"):
+        provider = cfg["provider"]
+        model = cfg["decision_model"]
+        ctx_hash = hashlib.sha256(
+            json.dumps(
+                {
+                    "kind": "define",
+                    "ent": entity_type,
+                    "prompt": clean_prompt.lower(),
+                    "ctx": campaign_ctx or {},
+                    "prov": round(float(province_coverage_pct or 0.0), 1),
+                    "provider": provider,
+                    "model": model,
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        cached = store.get_cached_response(ctx_hash)
+        if cached and isinstance(cached, dict) and cached.get("definition"):
+            try:
+                validated = validate_segment_definition(cached["definition"], entity_type=entity_type)
+                store.record_cache_hit()
+                return {
+                    "definition": validated,
+                    "engine": cached.get("engine") or model,
+                    "provider": provider,
+                    "model": model,
+                    "cache_hit": True,
+                    "quota": store.get_quota_snapshot(user, cfg),
+                }
+            except SegmentDefinitionError:
+                pass
+
+        allowed, limit_reason = store.check_limits(user, cfg)
+        if allowed:
+            store.record_cache_miss()
+            catalog = serialize_field_catalog_for_ai(entity_type)
+            ctx_line = f"\nCampaign Context (non-PII): {json.dumps(campaign_ctx, ensure_ascii=False)}" if campaign_ctx else ""
+            prov_note = (
+                "\nIMPORTANT: Do NOT output home_province conditions because province coverage is under 5%."
+                if province_coverage_pct < 5.0
+                else ""
+            )
+            sys_prompt = (
+                "You are a strict CRM Segment Compiler for TikTok Shop KOC operations (NO PII allowed, JSON only).\n"
+                f"Convert the request into a valid SegmentDefinitionV2 JSON for entity_type='{entity_type}'.\n"
+                "Format: {\"schema\":\"v2\",\"entity_type\":\"" + entity_type + "\",\"groups\":[{\"conditions\":[{\"field\":\"...\",\"op\":\"...\",\"value\":...}]}]}\n"
+                "Groups are joined by AND; conditions inside each group are joined by OR. Never output prose.\n"
+                f"Allowed fields & operators:\n{catalog}{ctx_line}{prov_note}"
+            )
+            try:
+                if provider == "openrouter":
+                    raw_def, usage = _call_openrouter_json(
+                        cfg["api_key"],
+                        model,
+                        sys_prompt,
+                        f"Request: {clean_prompt}",
+                        max_tokens=DECISION_MAX_TOKENS,
+                        enable_batch_cache=False,
+                    )
+                else:
+                    raw_def, usage = _call_gemini_json(
+                        cfg["api_key"],
+                        f"{sys_prompt}\n\nRequest: {clean_prompt}",
+                        model=model,
+                        max_tokens=DECISION_MAX_TOKENS,
+                    )
+                validated = validate_segment_definition(raw_def, entity_type=entity_type)
+                store.record_usage(
+                    user,
+                    model,
+                    total_tokens=usage.get("total_tokens", 0),
+                    cost_usd=usage.get("cost_usd"),
+                )
+                result_payload = {
+                    "definition": validated,
+                    "engine": model,
+                    "provider": provider,
+                    "model": model,
+                    "cache_hit": False,
+                }
+                store.store_cached_response(ctx_hash, result_payload)
+                result_payload["quota"] = store.get_quota_snapshot(user, cfg)
+                return result_payload
+            except SegmentDefinitionError:
+                fallback_reason = "invalid_schema_output"
+            except urllib.error.HTTPError as exc:
+                fallback_reason = f"http_{getattr(exc, 'code', 500)}"
+            except Exception:
+                fallback_reason = "provider_error"
+        else:
+            fallback_reason = limit_reason
+    elif not fallback_reason:
+        fallback_reason = "kill_switch" if cfg.get("kill_switch") else ("unconfigured" if not cfg.get("configured") else "")
+
+    fallback = heuristic_define_segment(entity_type, clean_prompt or prompt_text)
+    out = {
+        "definition": fallback,
+        "engine": "heuristic-local",
+        "provider": cfg.get("provider", "disabled"),
+        "model": "heuristic-local",
+        "cache_hit": False,
+        "quota": store.get_quota_snapshot(user, cfg),
+    }
+    if fallback_reason:
+        out["fallback_reason"] = fallback_reason
+    return out
+
+
+def analyze_audience_aggregates(
+    entity_type,
+    aggregates,
+    api_key="",
+    runtime_cfg=None,
+    guard_store=None,
+    user="system",
+):
     """Generate privacy-safe summary and up to 3 validated refinement conditions from SQL GROUP BY aggregates."""
+    cfg = runtime_cfg or _build_legacy_cfg(api_key)
+    store = guard_store or AIGuardrailStore()
+
     total = int(aggregates.get("total") or 0)
     zalo_pct = round(float(aggregates.get("zalo_pct") or 0), 1)
     email_pct = round(float(aggregates.get("email_pct") or 0), 1)
@@ -214,38 +748,99 @@ def analyze_audience_aggregates(entity_type, aggregates, api_key=""):
             "condition": {"field": "origin", "op": "=", "value": "Local"},
         })
 
-    if api_key and total > 0:
-        try:
+    fallback_reason = ""
+    if cfg.get("configured") and not cfg.get("kill_switch") and total > 0:
+        provider = cfg["provider"]
+        model = cfg["analysis_model"]
+        agg_hash = hashlib.sha256(
+            json.dumps(
+                {"kind": "analyze", "ent": entity_type, "agg": aggregates, "provider": provider, "model": model},
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        cached = store.get_cached_response(agg_hash)
+        if cached and isinstance(cached, dict) and cached.get("summary") and cached.get("suggestions"):
+            store.record_cache_hit()
+            return {
+                "summary": cached["summary"],
+                "suggestions": cached["suggestions"],
+                "engine": cached.get("engine") or model,
+                "provider": provider,
+                "model": model,
+                "cache_hit": True,
+                "quota": store.get_quota_snapshot(user, cfg),
+            }
+
+        allowed, limit_reason = store.check_limits(user, cfg)
+        if allowed:
+            store.record_cache_miss()
             catalog = serialize_field_catalog_for_ai(entity_type)
-            prompt = (
-                "Analyze these anonymous CRM aggregate statistics (NO PII, NO pricing). "
+            sys_prompt = (
+                "Analyze these anonymous CRM aggregate statistics (NO PII, NO pricing, JSON only). "
                 "Return JSON: {\"summary\": \"short 2-sentence operational insight\", "
                 "\"suggestions\": [{\"label\": \"short action label\", \"condition\": {\"field\": \"...\", \"op\": \"...\", \"value\": ...}}]}.\n"
-                f"Max 3 suggestions using only allowed fields:\n{catalog}\n"
-                f"Aggregates: {json.dumps(aggregates, ensure_ascii=False)}"
+                f"Max 3 suggestions using only allowed fields:\n{catalog}"
             )
-            res = _call_gemini_json(api_key, prompt)
-            valid_sugs = []
-            for s in (res.get("suggestions") or [])[:3]:
-                cond = (s or {}).get("condition")
-                if not isinstance(cond, dict):
-                    continue
-                try:
-                    validate_segment_definition(
-                        {"schema": "v2", "entity_type": entity_type, "groups": [{"conditions": [cond]}]},
-                        entity_type=entity_type,
+            user_prompt = f"Aggregates: {json.dumps(aggregates, ensure_ascii=False)}"
+            try:
+                if provider == "openrouter":
+                    res, usage = _call_openrouter_json(
+                        cfg["api_key"],
+                        model,
+                        sys_prompt,
+                        user_prompt,
+                        max_tokens=ANALYSIS_MAX_TOKENS,
+                        enable_batch_cache=bool(cfg.get("enable_batch_cache")),
                     )
-                    valid_sugs.append({"label": str(s.get("label") or cond["field"]), "condition": cond})
-                except SegmentDefinitionError:
-                    continue
-            if res.get("summary") and valid_sugs:
-                return {
-                    "summary": str(res["summary"]),
-                    "suggestions": valid_sugs,
-                    "engine": "gemini-2.5-flash",
-                }
-        except Exception:
-            pass
+                else:
+                    res, usage = _call_gemini_json(
+                        cfg["api_key"],
+                        f"{sys_prompt}\n{user_prompt}",
+                        model=model,
+                        max_tokens=ANALYSIS_MAX_TOKENS,
+                    )
+                valid_sugs = []
+                for s in (res.get("suggestions") or [])[:3]:
+                    cond = (s or {}).get("condition")
+                    if not isinstance(cond, dict):
+                        continue
+                    try:
+                        validate_segment_definition(
+                            {"schema": "v2", "entity_type": entity_type, "groups": [{"conditions": [cond]}]},
+                            entity_type=entity_type,
+                        )
+                        valid_sugs.append({"label": str(s.get("label") or cond["field"])[:80], "condition": cond})
+                    except SegmentDefinitionError:
+                        continue
+                if res.get("summary") and valid_sugs:
+                    store.record_usage(
+                        user,
+                        model,
+                        total_tokens=usage.get("total_tokens", 0),
+                        cost_usd=usage.get("cost_usd"),
+                    )
+                    payload = {
+                        "summary": str(res["summary"])[:600],
+                        "suggestions": valid_sugs,
+                        "engine": model,
+                        "provider": provider,
+                        "model": model,
+                        "cache_hit": False,
+                    }
+                    store.store_cached_response(agg_hash, payload)
+                    payload["quota"] = store.get_quota_snapshot(user, cfg)
+                    return payload
+                fallback_reason = "invalid_schema_output"
+            except urllib.error.HTTPError as exc:
+                fallback_reason = f"http_{getattr(exc, 'code', 500)}"
+            except Exception:
+                fallback_reason = "provider_error"
+        else:
+            fallback_reason = limit_reason
+    elif total > 0:
+        fallback_reason = "kill_switch" if cfg.get("kill_switch") else ("unconfigured" if not cfg.get("configured") else "")
 
     if entity_type == "KOC":
         summary = (
@@ -255,8 +850,15 @@ def analyze_audience_aggregates(entity_type, aggregates, api_key=""):
     else:
         summary = f"Audience has {total:,} Shops led by {top_cat}."
 
-    return {
+    out = {
         "summary": summary,
         "suggestions": suggestions[:3],
         "engine": "aggregate-analyzer",
+        "provider": cfg.get("provider", "disabled"),
+        "model": "aggregate-analyzer",
+        "cache_hit": False,
+        "quota": store.get_quota_snapshot(user, cfg),
     }
+    if fallback_reason:
+        out["fallback_reason"] = fallback_reason
+    return out

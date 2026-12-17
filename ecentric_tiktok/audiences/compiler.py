@@ -129,10 +129,34 @@ def _compile_condition_sql(spec, op, val, entity_type, alias="main"):
                 f"WHERE scl.tiktok_shop = %s AND scl.creator = `{alias}`.name)"
             )
             return sql, [val]
+        if op == "sold_for_shop":
+            sql = (
+                f"EXISTS (SELECT 1 FROM `tabKOC Shop Creator Link` scl "
+                f"WHERE scl.tiktok_shop = %s AND scl.relation_type = 'TAP Proven Seller' AND scl.creator = `{alias}`.name)"
+            )
+            return sql, [val]
+        if op == "pinned_for_shop_no_sale":
+            sql = (
+                f"EXISTS (SELECT 1 FROM `tabKOC Shop Creator Link` scl "
+                f"WHERE scl.tiktok_shop = %s AND scl.relation_type = 'TAP Cart Pinner' AND scl.creator = `{alias}`.name)"
+            )
+            return sql, [val]
         if op == "exists_org":
             sql = (
                 f"EXISTS (SELECT 1 FROM `tabKOC Shop Creator Link` scl "
                 f"WHERE scl.organization = %s AND scl.creator = `{alias}`.name)"
+            )
+            return sql, [val]
+        if op == "sold_for_org":
+            sql = (
+                f"EXISTS (SELECT 1 FROM `tabKOC Shop Creator Link` scl "
+                f"WHERE scl.organization = %s AND scl.relation_type = 'TAP Proven Seller' AND scl.creator = `{alias}`.name)"
+            )
+            return sql, [val]
+        if op == "sold_product":
+            sql = (
+                f"EXISTS (SELECT 1 FROM `tabKOC Product Creator Link` pcl "
+                f"WHERE pcl.tiktok_product = %s AND COALESCE(pcl.tap_gmv, 0) > 0 AND pcl.creator = `{alias}`.name)"
             )
             return sql, [val]
         if op in ("in_campaign", "not_in_campaign"):

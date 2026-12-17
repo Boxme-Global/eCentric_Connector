@@ -233,6 +233,34 @@ class EcentricTikTokCoreTests(unittest.TestCase):
         self.assertEqual(agg_ai["CR1"][0]["source"], "Order Attribution")
         self.assertEqual(agg_ai["CR1"][0]["sales_share_pct"], 90.0)
 
+    def test_cost_guard_blocks_tap_and_creator_commissions(self):
+        for field in (
+            "tap_partner_commission_est",
+            "tap_partner_commission_actual",
+            "partner_commission_est",
+            "partner_commission_actual",
+            "tap_creator_commission_est",
+            "tap_creator_commission_actual",
+            "creator_commission_est",
+            "creator_commission_actual",
+        ):
+            self.assertIn(field, FORBIDDEN_BRAND_FIELDS)
+        payload = {
+            "creator_handle": "@abc",
+            "tap_gmv": 10000000,
+            "tap_partner_commission_est": 150000,
+            "tap_creator_commission_est": 800000,
+            "nested": [{"partner_commission_actual": 50000, "tap_orders": 12}],
+        }
+        cleaned = sanitize_for_brand(payload)
+        self.assertNotIn("tap_partner_commission_est", cleaned)
+        self.assertNotIn("tap_creator_commission_est", cleaned)
+        self.assertNotIn("partner_commission_actual", cleaned["nested"][0])
+        self.assertEqual(cleaned["tap_gmv"], 10000000)
+        self.assertEqual(cleaned["nested"][0]["tap_orders"], 12)
+        with self.assertRaises(Exception):
+            assert_no_brand_cost_leak({"tap_creator_commission_actual": 100})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,8 @@ LINK_OPS = ["=", "!=", "in", "not_in", "is_set", "is_not_set"]
 ALLOWED_OPERATORS = {
     "=", "!=", ">", ">=", "<", "<=", "in", "not_in", "contains",
     "is_set", "is_not_set", "in_list", "not_in_list",
-    "exists_shop", "exists_org", "in_campaign", "not_in_campaign",
+    "exists_shop", "exists_org", "sold_for_shop", "pinned_for_shop_no_sale",
+    "sold_for_org", "sold_product", "in_campaign", "not_in_campaign",
     "excluded_by_shop_blacklist",
 }
 
@@ -152,7 +153,53 @@ SEGMENT_FIELDS = {
             "key": "proven_brand_shop_count", "label": "Proven Brand Shops", "group": "performance",
             "value_type": "number", "column": "proven_brand_shop_count", "operators": NUMERIC_OPS,
         },
+        {
+            "key": "tap_has_sales", "label": "Has TAP Sales", "group": "performance",
+            "value_type": "boolean", "column": "tap_has_sales", "operators": BOOL_OPS,
+            "ai_hint": "Verified TAP affiliate revenue > 0",
+        },
+        {
+            "key": "tap_total_gmv", "label": "TAP Total GMV (VND)", "group": "performance",
+            "value_type": "number", "column": "tap_total_gmv", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_live_gmv", "label": "TAP LIVE GMV (VND)", "group": "performance",
+            "value_type": "number", "column": "tap_live_gmv", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_video_gmv", "label": "TAP Video GMV (VND)", "group": "performance",
+            "value_type": "number", "column": "tap_video_gmv", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_settled_gmv", "label": "TAP Settled GMV (VND)", "group": "performance",
+            "value_type": "number", "column": "tap_settled_gmv", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_orders", "label": "TAP Orders", "group": "performance",
+            "value_type": "number", "column": "tap_orders", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_shops_sold_count", "label": "TAP Shops Sold", "group": "performance",
+            "value_type": "number", "column": "tap_shops_sold_count", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_shops_pinned_count", "label": "TAP Shops Pinned", "group": "performance",
+            "value_type": "number", "column": "tap_shops_pinned_count", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_products_sold_count", "label": "TAP Products Sold", "group": "performance",
+            "value_type": "number", "column": "tap_products_sold_count", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_last_active_month", "label": "TAP Last Active Month", "group": "performance",
+            "value_type": "string", "column": "tap_last_active_month", "operators": STRING_OPS,
+        },
         # Group 3: Content & Channel
+        {
+            "key": "tap_channel_role", "label": "TAP Channel Role", "group": "content",
+            "value_type": "enum", "column": "tap_channel_role", "operators": ENUM_OPS,
+            "options": ["LIVE Star", "Video Converter", "Hybrid Seller", "Link / Showcase", "Cart Pinner Only"],
+        },
         {
             "key": "channel_strength", "label": "Channel Strength", "group": "content",
             "value_type": "enum", "column": "channel_strength", "operators": ENUM_OPS,
@@ -226,14 +273,36 @@ SEGMENT_FIELDS = {
             "ai_hint": "Check membership in a Static List (KOC Segment with audience_mode='List')",
         },
         {
-            "key": "worked_with_shop", "label": "Sold for TikTok Shop", "group": "relations",
+            "key": "worked_with_shop", "label": "Worked / Pinned for TikTok Shop", "group": "relations",
             "value_type": "relation", "column": "name", "operators": ["exists_shop"],
             "options_doctype": "TikTok Shop",
         },
         {
-            "key": "worked_with_org", "label": "Sold for Brand (Org)", "group": "relations",
+            "key": "sold_for_shop", "label": "Sold (TAP Proven) for TikTok Shop", "group": "relations",
+            "value_type": "relation", "column": "name", "operators": ["sold_for_shop"],
+            "options_doctype": "TikTok Shop",
+            "ai_hint": "Creator generated actual TAP orders/GMV for this TikTok Shop",
+        },
+        {
+            "key": "pinned_for_shop_no_sale", "label": "Pinned Cart (0 Orders) for Shop", "group": "relations",
+            "value_type": "relation", "column": "name", "operators": ["pinned_for_shop_no_sale"],
+            "options_doctype": "TikTok Shop",
+            "ai_hint": "Creator pinned products of this TikTok Shop into cart without sales yet",
+        },
+        {
+            "key": "worked_with_org", "label": "Worked / Pinned for Brand (Org)", "group": "relations",
             "value_type": "relation", "column": "name", "operators": ["exists_org"],
             "options_doctype": "CRM Organization",
+        },
+        {
+            "key": "sold_for_org", "label": "Sold (TAP Proven) for Brand (Org)", "group": "relations",
+            "value_type": "relation", "column": "name", "operators": ["sold_for_org"],
+            "options_doctype": "CRM Organization",
+        },
+        {
+            "key": "sold_product", "label": "Sold Specific TAP Product (SKU)", "group": "relations",
+            "value_type": "relation", "column": "name", "operators": ["sold_product"],
+            "options_doctype": "KOC Product",
         },
         {
             "key": "in_campaign", "label": "Joined KOC Campaign", "group": "relations",
@@ -314,6 +383,30 @@ SEGMENT_FIELDS = {
         {
             "key": "is_tsp_authorized", "label": "TSP Authorized", "group": "crm",
             "value_type": "boolean", "column": "is_tsp_authorized", "operators": BOOL_OPS,
+        },
+        {
+            "key": "tap_total_gmv", "label": "TAP Total GMV (VND)", "group": "performance",
+            "value_type": "number", "column": "tap_total_gmv", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_live_gmv", "label": "TAP LIVE GMV (VND)", "group": "performance",
+            "value_type": "number", "column": "tap_live_gmv", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_video_gmv", "label": "TAP Video GMV (VND)", "group": "performance",
+            "value_type": "number", "column": "tap_video_gmv", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_orders", "label": "TAP Orders", "group": "performance",
+            "value_type": "number", "column": "tap_orders", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_sales_creators_count", "label": "TAP Sales Creators", "group": "performance",
+            "value_type": "number", "column": "tap_sales_creators_count", "operators": NUMERIC_OPS,
+        },
+        {
+            "key": "tap_products_count", "label": "TAP Products", "group": "performance",
+            "value_type": "number", "column": "tap_products_count", "operators": NUMERIC_OPS,
         },
         {
             "key": "in_list", "label": "Member of Static List", "group": "relations",

@@ -35,7 +35,7 @@ INTERNAL_OPS_ROLES = {
     "KOC Viewer",
     "KOC QC",
     "KOC Warehouse",
-    "KOC Accountant",
+    "KOC Finance",
     "KOC BD Executive",
     "KOC QC Reviewer",
 }
@@ -52,16 +52,24 @@ CREATOR_LIST_PUBLIC_COLS = [
     "ecentric_client_shop_count", "proven_brand_shop_count", "top_partner_shops_text",
     "has_email", "has_zalo", "has_mcn", "mcn_name", "coop_shops_30d",
     "cooldown_until", "last_1on1_touch_on", "is_fast_growing",
+    "tap_has_sales", "tap_channel_role", "tap_total_gmv", "tap_live_gmv", "tap_video_gmv",
+    "tap_settled_gmv", "tap_orders", "tap_shops_sold_count", "tap_shops_pinned_count",
+    "tap_products_sold_count", "tap_top_products_text", "tap_last_active_month",
 ]
 CREATOR_LIST_PERM1_COLS = [
     "suggested_rate", "min_rate", "max_rate", "avg_agreed_rate", "koc_self_quoted_rate",
     "primary_contact_preview",
 ]
+CREATOR_PERM2_COLS = [
+    "tap_partner_commission_est", "tap_partner_commission_actual",
+]
 SHOP_LIST_COLS = [
-    "name", "tiktok_shop_id", "shop_name", "organization", "account_group",
+    "name", "tiktok_shop_id", "tiktok_shop_code", "shop_name", "organization", "account_group",
     "shop_tier", "ecentric_score", "seller_type", "origin", "category_group",
     "primary_category", "price_band", "gmv_vnd", "items_sold", "gmv_growth_pct",
     "available_creators", "is_tsp_authorized",
+    "tap_total_gmv", "tap_live_gmv", "tap_video_gmv", "tap_orders",
+    "tap_sales_creators_count", "tap_products_count",
 ]
 ALLOWED_CREATOR_SORTS = {
     "priority_score": "main.priority_score",
@@ -71,6 +79,10 @@ ALLOWED_CREATOR_SORTS = {
     "content_efficiency": "main.content_efficiency",
     "sample_fulfillment_rate": "main.sample_fulfillment_rate",
     "ecentric_client_shop_count": "main.ecentric_client_shop_count",
+    "tap_total_gmv": "main.tap_total_gmv",
+    "tap_live_gmv": "main.tap_live_gmv",
+    "tap_video_gmv": "main.tap_video_gmv",
+    "tap_orders": "main.tap_orders",
 }
 
 
@@ -99,8 +111,17 @@ def _has_creator_permlevel_1(user=None):
     if is_manager_user(user):
         return True
     roles = set(frappe.get_roles(user))
-    # Only KOC User / BD Executive / Manager / System Manager have permlevel=1 on KOC Creator
+    # Only KOC User / BD Executive / Manager / System Manager have permlevel=1 (PII + Rate Card) on KOC Creator
     return bool(roles & {"KOC User", "KOC BD Executive", "KOC Manager", "System Manager"})
+
+
+def _has_creator_permlevel_2(user=None):
+    user = user or frappe.session.user
+    if is_manager_user(user):
+        return True
+    roles = set(frappe.get_roles(user))
+    # KOC Finance + KOC User + Managers can read TAP agency partner commission (permlevel=2) without unlocking PII
+    return bool(roles & {"KOC Finance", "KOC User", "KOC BD Executive", "KOC Manager", "System Manager"})
 
 
 def _parse_json_arg(val, default=None):
@@ -148,6 +169,12 @@ def get_field_catalog(entity_type="KOC"):
         order_by="province_name asc",
         limit=80,
     ) if frappe.db.exists("DocType", "KOC Province") else []
+    products = frappe.get_all(
+        "KOC Product",
+        fields=["name", "product_name", "tiktok_shop", "tap_gmv"],
+        order_by="tap_gmv desc",
+        limit=200,
+    ) if frappe.db.exists("DocType", "KOC Product") else []
 
     catalog["lookups"] = {
         "KOC Category": categories,
@@ -155,6 +182,7 @@ def get_field_catalog(entity_type="KOC"):
         "TikTok Shop": shops,
         "KOC Campaign": campaigns,
         "KOC Province": provinces,
+        "KOC Product": products,
         "CRM Organization": frappe.get_all("CRM Organization", fields=["name"], order_by="name asc", limit=200),
     }
     return catalog
@@ -302,18 +330,48 @@ def get_creator_detail(name):
     """Fetch full 360 Creator detail only when Drawer opens, respecting permlevel=1."""
     user = _assert_internal_ops_user()
     allow_perm1 = _has_creator_permlevel_1(user)
+    allow_perm2 = _has_creator_permlevel_2(user)
     doc = frappe.get_doc("KOC Creator", name).as_dict()
     if not allow_perm1:
         for k in CREATOR_LIST_PERM1_COLS + ["contacts", "zalo_personal_uid"]:
+            doc.pop(k, None)
+    if not allow_perm2:
+        for k in CREATOR_PERM2_COLS:
             doc.pop(k, None)
 
     shop_links = frappe.get_all(
         "KOC Shop Creator Link",
         filters={"creator": name},
-        fields=["name", "tiktok_shop", "organization", "relation_type", "shop_rank", "is_ecentric_client_shop", "last_seen_on"],
-        order_by="is_ecentric_client_shop desc, shop_rank asc",
+        fields=[
+            "name", "tiktok_shop", "organization", "relation_type", "shop_rank",
+            "is_ecentric_client_shop", "last_seen_on",
+            "tap_gmv", "tap_live_gmv", "tap_video_gmv", "tap_orders",
+            "pinned_products_count", "sold_products_count", "exposure_views_dedup", "top_products_text",
+        ],
+        order_by="tap_gmv desc, is_ecentric_client_shop desc, shop_rank asc",
         limit=30,
     )
+    product_links = frappe.get_all(
+        "KOC Product Creator Link",
+        filters={"creator": name},
+        fields=["name", "tiktok_product", "tiktok_shop", "organization", "tap_gmv", "tap_live_gmv", "tap_video_gmv", "tap_orders", "tap_items_sold", "dominant_channel"],
+        order_by="tap_gmv desc",
+        limit=20,
+    ) if frappe.db.exists("DocType", "KOC Product Creator Link") else []
+    tap_contents = frappe.get_all(
+        "KOC TAP Content",
+        filters={"creator": name},
+        fields=["name", "content_type", "tiktok_content_id", "title", "primary_shop", "views_dedup", "tap_gmv", "tap_orders", "last_active_month"],
+        order_by="tap_gmv desc, views_dedup desc",
+        limit=15,
+    ) if frappe.db.exists("DocType", "KOC TAP Content") else []
+    tap_monthly = frappe.get_all(
+        "KOC TAP Monthly Rollup",
+        filters={"grain_type": "Creator", "creator": name},
+        fields=["period_month", "total_gmv", "video_gmv", "live_gmv", "link_gmv", "showcase_gmv", "settled_gmv", "orders_count"],
+        order_by="period_month asc",
+        limit=24,
+    ) if frappe.db.exists("DocType", "KOC TAP Monthly Rollup") else []
     blacklists = frappe.get_all(
         "KOC Blacklist",
         filters={"creator": name, "is_active": 1},
@@ -323,7 +381,11 @@ def get_creator_detail(name):
     return {
         "doc": doc,
         "has_permlevel_1": allow_perm1,
+        "has_permlevel_2": allow_perm2,
         "shop_links": shop_links,
+        "product_links": product_links,
+        "tap_contents": tap_contents,
+        "tap_monthly": tap_monthly,
         "blacklists": blacklists,
     }
 

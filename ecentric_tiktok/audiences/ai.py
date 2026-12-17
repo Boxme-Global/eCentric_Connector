@@ -382,15 +382,31 @@ def heuristic_define_segment(entity_type, prompt_text):
     elif any(k in norm for k in ("hang a", "tier a", "segment a")):
         groups.append({"conditions": [{"field": "segment", "op": "=", "value": "A"}]})
 
+    # TAP verified intent signals (0% PII)
+    if any(k in norm for k in ("ghim gio", "cart pinner", "chua ra don", "0 don")):
+        groups.append({"conditions": [{"field": "tap_has_sales", "op": "=", "value": 0}]})
+        groups.append({"conditions": [{"field": "tap_shops_pinned_count", "op": ">=", "value": 1}]})
+    elif any(k in norm for k in ("tap", "proven seller", "ra don that", "da ban tap")):
+        groups.append({"conditions": [{"field": "tap_has_sales", "op": "=", "value": 1}]})
+
+    if "micro" in norm:
+        groups.append({"conditions": [{"field": "followers", "op": "<", "value": 10000}]})
+
     # Channel strength
     has_live = any(k in norm for k in ("livestream", "live ", "phien live"))
     has_vid = "video" in norm
     if has_live and has_vid:
         groups.append({"conditions": [{"field": "channel_strength", "op": "in", "value": ["Hybrid Video + Live", "Live Dominant", "Video Dominant"]}]})
     elif has_live:
-        groups.append({"conditions": [{"field": "channel_strength", "op": "in", "value": ["Live Dominant", "Hybrid Video + Live"]}]})
+        if "tap" in norm:
+            groups.append({"conditions": [{"field": "tap_channel_role", "op": "=", "value": "LIVE Star"}]})
+        else:
+            groups.append({"conditions": [{"field": "channel_strength", "op": "in", "value": ["Live Dominant", "Hybrid Video + Live"]}]})
     elif has_vid:
-        groups.append({"conditions": [{"field": "channel_strength", "op": "in", "value": ["Video Dominant", "Hybrid Video + Live"]}]})
+        if "tap" in norm:
+            groups.append({"conditions": [{"field": "tap_channel_role", "op": "=", "value": "Video Converter"}]})
+        else:
+            groups.append({"conditions": [{"field": "channel_strength", "op": "in", "value": ["Video Dominant", "Hybrid Video + Live"]}]})
 
     # Sample fulfillment rate e.g. hoan mau >= 85%
     m_sfr = re.search(r"(?:hoan mau|sample|fulfillment)\s*(?:>=|>|tu)?\s*(\d{2,3})\s*%?", norm)
@@ -403,7 +419,8 @@ def heuristic_define_segment(entity_type, prompt_text):
         num_val = float(m_gmv.group(1).replace(",", "."))
         unit = m_gmv.group(2) or "trieu"
         mult = 1_000_000_000 if unit in ("ty", "b") else 1_000_000
-        groups.append({"conditions": [{"field": "effective_gmv", "op": ">=", "value": num_val * mult}]})
+        gmv_field = "tap_total_gmv" if "tap" in norm else "effective_gmv"
+        groups.append({"conditions": [{"field": gmv_field, "op": ">=", "value": num_val * mult}]})
 
     # MCN exclusion / inclusion
     if any(k in norm for k in ("khong mcn", "no mcn", "doc lap", "chua gan mcn")):

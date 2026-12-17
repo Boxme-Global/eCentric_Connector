@@ -398,6 +398,74 @@ class AudiencesTests(unittest.TestCase):
             self.assertEqual(len(a_res["suggestions"]), 1)
             self.assertEqual(a_res["suggestions"][0]["condition"]["field"], "has_zalo")
 
+    def test_tap_relation_compiler_and_permlevel2_finance_and_tap_effective_gmv(self):
+        from ecentric_tiktok.audiences.api import _has_creator_permlevel_2
+        from ecentric_tiktok.audiences.tasks import koc_creator_before_save
+
+        # 1. SQL compiler for new TAP relation operators
+        rel_def = {
+            "schema": "v2",
+            "entity_type": "KOC",
+            "groups": [{
+                "conditions": [
+                    {"field": "sold_for_shop", "op": "sold_for_shop", "value": "SHOP-1"},
+                    {"field": "pinned_for_shop_no_sale", "op": "pinned_for_shop_no_sale", "value": "SHOP-2"},
+                    {"field": "sold_for_org", "op": "sold_for_org", "value": "ORG-1"},
+                    {"field": "sold_product", "op": "sold_product", "value": "PROD-1"},
+                ]
+            }],
+        }
+        where_sql, params = compile_segment_where(rel_def, entity_type="KOC")
+        self.assertIn("`tabKOC Shop Creator Link`", where_sql)
+        self.assertIn("relation_type = 'TAP Proven Seller'", where_sql)
+        self.assertIn("relation_type = 'TAP Cart Pinner'", where_sql)
+        self.assertIn("`tabKOC Product Creator Link`", where_sql)
+        self.assertEqual(params, ["SHOP-1", "SHOP-2", "ORG-1", "PROD-1"])
+
+        # 2. KOC Finance (permlevel=2 on KOC Creator) allowed while KOC Viewer denied
+        with mock.patch.object(frappe_stub, "get_roles", return_value=["KOC Finance"]):
+            self.assertTrue(_has_creator_permlevel_2("fin@ec.vn"))
+        with mock.patch.object(frappe_stub, "get_roles", return_value=["KOC Viewer"]):
+            self.assertFalse(_has_creator_permlevel_2("view@ec.vn"))
+
+        # 3. koc_creator_before_save preserves TAP effective_gmv when higher than Kalodata median
+        class _Doc(dict):
+            def __getattr__(self, k):
+                if k in self:
+                    return self[k]
+                raise AttributeError(k)
+            def __setattr__(self, k, v):
+                self[k] = v
+            def is_new(self):
+                return False
+            def get_doc_before_save(self):
+                return None
+
+        doc = _Doc(
+            flags=types.SimpleNamespace(),
+            handle="@TapMicro",
+            handle_norm="",
+            is_system_blacklisted=0,
+            relationship_status="New",
+            blacklist_reason="",
+            gmv_median=0,
+            gmv_range="",
+            units_sold=0,
+            followers=2500,
+            video_views_30d=0,
+            video_engagement=0,
+            sample_fulfillment_rate=0,
+            tap_total_gmv=60000000,
+            tap_active_months=3,
+            tap_orders=120,
+            effective_gmv=0,
+            priority_score=0,
+            segment="C",
+        )
+        koc_creator_before_save(doc)
+        self.assertEqual(doc.handle_norm, "tapmicro")
+        self.assertEqual(doc.effective_gmv, 20000000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

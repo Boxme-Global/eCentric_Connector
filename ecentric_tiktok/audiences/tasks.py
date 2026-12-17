@@ -82,9 +82,12 @@ def _sync_system_blacklist_record(creator_doc, active):
 
 
 def koc_creator_before_save(doc, method=None):
-    """Normalize handle_norm, compute effective_gmv, build contact preview, and enforce Blacklist RBAC."""
+    """Normalize handle_norm, compute effective_gmv (preserving TAP revenue), build contact preview, and enforce Blacklist RBAC."""
     doc.handle_norm = normalize_handle(doc.get("handle") or doc.get("tiktok_link"))
-    doc.effective_gmv = compute_effective_gmv(doc.get("gmv_median"), doc.get("gmv_range"))
+    kalo_eff = compute_effective_gmv(doc.get("gmv_median"), doc.get("gmv_range"))
+    tap_tot = float(doc.get("tap_total_gmv") or 0)
+    tap_monthly = (tap_tot / max(1, int(doc.get("tap_active_months") or 1))) if tap_tot > 0 else 0.0
+    doc.effective_gmv = max(kalo_eff, tap_monthly)
     if doc.get("contacts") is not None:
         doc.primary_contact_preview = build_primary_contact_preview(doc.get("contacts"))
 

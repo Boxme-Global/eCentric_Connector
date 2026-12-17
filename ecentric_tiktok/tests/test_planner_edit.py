@@ -1,0 +1,328 @@
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(__file__))
+from test_audiences import _install_frappe_stub  # noqa: E402
+
+frappe = _install_frappe_stub()
+
+from ecentric_tiktok.audiences import api, planner, planner_edit  # noqa: E402
+
+COND = {"schema": "v2", "entity_type": "KOC",
+        "groups": [{"conditions": [{"field": "creator_level", "op": "=", "value": "L5"}]}]}
+
+
+def _f(gmv):
+    return {"gmv_lo": gmv * 0.8, "gmv_mid": gmv, "gmv_hi": gmv * 1.2, "p_accept": 0.5, "p_post": 0.5,
+            "exp_gmv": gmv * 0.25, "cost": 1000.0, "fee_cost": 500.0, "commission": 100.0, "data_quality": "exact"}
+
+
+def _cand(cid, fit=80.0, gmv=10_000_000):
+    return {"creator": cid, "fit": fit, "f": _f(gmv), "same_cat_rank": 0, "signals": "category match " + cid,
+            "nickname": "nick " + cid, "level": "L5"}
+
+
+def _seg(key, role="Hero", take=3, **kw):
+    d = {"key": key, "name": key.title(), "role": role, "intent": "i", "why": "because", "signals": [],
+         "soft": [], "from_template": False, "hard": COND, "notes": [], "match": 3, "take": take, "enabled": True}
+    d.update(kw)
+    return d
+
+
+class _Doc(dict):
+    pass
+
+
+class PlanEditTests(unittest.TestCase):
+    def setUp(self):
+        frappe.cache().store.clear()
+        frappe.session.user = "bd@ecentric.vn"
+        self.roles = {"KOC User"}
+        plan = {"v": 1, "status": "done", "stage": "forecast", "error": "", "campaign": "KCP-1",
+                "goal": {"type": "GMV", "value": 1_000_000_000}, "note": "n", "overrides": {},
+                "created": "2026-12-18 10:00:00", "approach": ["Lead with heroes", "Scale with seeding"],
+                "notes": [], "models": {}, "forecast_available": True, "currency": "VND",
+                "assumptions": {"safety_margin": 0.1},
+                "segments": [_seg("s1"), _seg("s2", role="Seeding", take=2)], "totals": {}, "unmet": [],
+                "picks": {"s1": ["A", "B"], "s2": ["D"]}, "more_error": "", "stage_x": 1}
+        plan.pop("stage_x")
+        self.rows = {
+            "SEG-1": {"name": "SEG-1", "owner": "bd@ecentric.vn", "segment_type": "AI Curated List",
+                      "target_campaign": "KCP-1", "status": "Draft", "segment_name": "AI plan",
+                      "ai_plan_json": json.dumps(plan)},
+            "KSEG-LIST": {"name": "KSEG-LIST", "owner": "bd@ecentric.vn", "segment_type": "Custom Filter",
+                          "audience_mode": "List", "entity_type": "KOC", "status": "Ready",
+                          "segment_name": "VIP list", "definition_json": None, "target_campaign": None,
+                          "ai_plan_json": None},
+            "KSEG-DYN": {"name": "KSEG-DYN", "owner": "x", "segment_type": "Dynamic Filter",
+                         "audience_mode": "Segment", "entity_type": "KOC", "status": "Ready",
+                         "segment_name": "Mid KOCs", "ai_plan_json": None,
+                         "definition_json": json.dumps(COND)},
+            "KSEG-DRAFT": {"name": "KSEG-DRAFT", "owner": "x", "segment_type": "Custom Filter",
+                           "audience_mode": "Segment", "entity_type": "KOC", "status": "Draft",
+                           "segment_name": "wip", "definition_json": json.dumps(COND), "ai_plan_json": None},
+        }
+        self.cands = {"s1": [_cand("A", 90), _cand("B", 85), _cand("C", 80)],
+                      "s2": [_cand("D", 70, 2_000_000), _cand("E", 60, 2_000_000)]}
+        frappe.cache().set_value("ec_plan:cand:SEG-1", self.cands, 86400)
+        self.inserted = []
+        self.campaign_existing = []
+        rows, inserted = self.rows, self.inserted
+        campaign = _Doc({"name": "KCP-1", "organization": "ORG", "tiktok_shop": "SHOP", "currency": "VND",
+                         "primary_category": "CAT", "budget": 0, "max_cast_buying_budget": None,
+                         "target_creators": 0, "start_date": None, "end_date": None})
+
+        def get_doc(arg, name=None):
+            if isinstance(arg, dict):
+                d = _Doc(arg)
+                d.insert = lambda: inserted.append(dict(arg))
+                return d
+            return campaign
+
+        def get_value(doctype, name, fields=None, as_dict=False):
+            row = rows.get(name) if doctype == "KOC Segment" else None
+            if row is None:
+                return None
+            return dict(row) if as_dict else [row.get(f) for f in fields]
+
+        def set_value(doctype, name, field, value=None, **kw):
+            vals = field if isinstance(field, dict) else {field: value}
+            rows[name].update(vals)
+
+        def get_all(doctype, filters=None, fields=None, **kw):
+            if doctype == "KOC Campaign Member":
+                return [{"creator": c} for c in self.campaign_existing]
+            return []
+
+        self.bulk = mock.Mock()
+        self.patches = [
+            mock.patch.object(frappe.cache(), "lock", create=True,
+                              side_effect=lambda *a, **k: mock.MagicMock()),
+            mock.patch.object(frappe, "get_doc", side_effect=get_doc, create=True),
+            mock.patch.object(frappe, "get_all", side_effect=get_all, create=True),
+            mock.patch.object(frappe.db, "get_value", side_effect=get_value),
+            mock.patch.object(frappe.db, "set_value", side_effect=set_value),
+            mock.patch.object(frappe.db, "bulk_insert", self.bulk, create=True),
+            mock.patch.object(frappe.db, "rollback", create=True),
+            mock.patch.object(frappe, "get_roles", side_effect=lambda u=None: list(self.roles)),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _plan(self, pid="SEG-1"):
+        return json.loads(self.rows[pid]["ai_plan_json"])
+
+    # ---------------------------------------------------------------- recount
+    def test_recount_rejects_invalid_definition(self):
+        bad = {"schema": "v2", "entity_type": "KOC",
+               "groups": [{"conditions": [{"field": "no_such_field", "op": "=", "value": 1}]}]}
+        before = self.rows["SEG-1"]["ai_plan_json"]
+        with mock.patch.object(planner, "segment_pool") as pool:
+            with self.assertRaisesRegex(Exception, "no_such_field"):
+                planner_edit.recount_segment("SEG-1", "s1", bad, "bd@ecentric.vn")
+        pool.assert_not_called()
+        self.assertEqual(self.rows["SEG-1"]["ai_plan_json"], before)
+
+    def test_recount_caps_groups_and_updates_plan(self):
+        d = {"schema": "v2", "entity_type": "KOC", "groups": [
+            {"conditions": [{"field": "creator_level", "op": "in", "value": ["L6", "L7"]}]},
+            {"conditions": [{"field": "sample_fulfillment_rate", "op": ">=", "value": 80}]},
+            {"conditions": [{"field": "priority_score", "op": ">=", "value": 60}]}]}
+        new = [_cand("A", 95), _cand("Z", 70)]
+        with mock.patch.object(planner, "segment_pool", return_value=(5, new)):
+            out = planner_edit.recount_segment("SEG-1", "s1", d, "bd@ecentric.vn")
+        plan = self._plan()
+        seg = [s for s in plan["segments"] if s["key"] == "s1"][0]
+        self.assertEqual(len(seg["hard"]["groups"]), 2)
+        self.assertEqual(len(seg["soft"]), 1)
+        self.assertEqual(seg["match"], 5)
+        self.assertFalse(seg["from_template"])
+        self.assertEqual(out["segment"]["key"], "s1")
+        self.assertEqual({c["creator"] for c in out["candidates"]}, {"A", "Z"})
+        self.assertEqual({c["creator"] for c in frappe.cache().get_value("ec_plan:cand:SEG-1")["s1"]}, {"A", "Z"})
+        self.assertEqual(out["segment"]["role"], "Hero")
+        self.assertIn("picks", out)
+
+    def test_recount_requires_owner_or_manager(self):
+        with self.assertRaises(frappe.PermissionError):
+            planner_edit.recount_segment("SEG-1", "s1", COND, "someone@else.vn")
+
+    def test_recount_refuses_while_plan_is_running(self):
+        plan = self._plan()
+        plan["status"] = "running"
+        self.rows["SEG-1"]["ai_plan_json"] = json.dumps(plan)
+        with self.assertRaisesRegex(Exception, "not ready"):
+            planner_edit.recount_segment("SEG-1", "s1", COND, "bd@ecentric.vn")
+
+    # ---------------------------------------------------------------- add audience
+    def test_add_audience_rejects_draft_and_own_doc(self):
+        for name in ("KSEG-DRAFT", "SEG-1"):
+            with self.assertRaises(Exception):
+                planner_edit.add_audience("SEG-1", name, "bd@ecentric.vn")
+
+    def test_add_audience_dynamic_segment_becomes_conversion_segment(self):
+        with mock.patch.object(planner, "segment_pool", return_value=(4, [_cand("Q", 70)])):
+            out = planner_edit.add_audience("SEG-1", "KSEG-DYN", "bd@ecentric.vn")
+        self.assertEqual(out["segment"]["role"], "Conversion")
+        self.assertEqual(out["segment"]["hard"]["groups"], COND["groups"])
+        self.assertEqual(len(self._plan()["segments"]), 3)
+        with self.assertRaisesRegex(Exception, "already"):
+            with mock.patch.object(planner, "segment_pool", return_value=(4, [_cand("Q", 70)])):
+                planner_edit.add_audience("SEG-1", "KSEG-DYN", "bd@ecentric.vn")
+
+    def test_add_audience_list_counts_only_new_creators_after_allocation(self):
+        members = [_cand("A", 90, 3_000_000), _cand("B", 85, 3_000_000), _cand("N", 80, 3_000_000)]
+        with mock.patch.object(planner_edit, "list_pool", return_value=(3, members)):
+            out = planner_edit.add_audience("SEG-1", "KSEG-LIST", "bd@ecentric.vn")
+        seg = out["segment"]
+        self.assertEqual(seg["key"], "list_vip_list")
+        self.assertEqual(seg["take"], 3)
+        self.assertEqual(seg["selected"], 1)  # A and B already picked by the higher-potential Hero segment
+        self.assertEqual(self._plan()["picks"]["list_vip_list"], ["N"])
+
+    # ---------------------------------------------------------------- detail
+    def test_segment_detail_shape_and_cache(self):
+        row = {"n": 200, "contactable": 150, "sfr80": 50, "tap_sold": 20, "independent": 100, "sfr_known": 100}
+        with mock.patch.object(frappe.db, "sql", return_value=[row]) as sql:
+            out = planner_edit.segment_detail("SEG-1", "s1", "bd@ecentric.vn")
+            again = planner_edit.segment_detail("SEG-1", "s1", "bd@ecentric.vn")
+        self.assertEqual(sql.call_count, 1)
+        self.assertEqual(out, again)
+        self.assertEqual(out["contactable_pct"], 75.0)
+        self.assertEqual(out["sfr80_pct"], 25.0)
+        self.assertEqual(out["tap_sold"], 20)
+        self.assertEqual(out["independent_pct"], 50.0)
+        self.assertEqual(out["match"], 200)
+        self.assertIn("50%", out["coverage_note"])
+
+    # ---------------------------------------------------------------- save
+    def _save(self, selections=None, add_to_campaign=0, name="Launch list"):
+        if selections is None:
+            selections = {"s1": ["A", "B"], "s2": ["D"]}
+        return planner_edit.save_plan("SEG-1", name, selections, add_to_campaign, "bd@ecentric.vn")
+
+    def test_save_plan_maps_fit_bucket_and_predicted_gmv(self):
+        out = self._save()
+        self.assertEqual(out, {"list": "SEG-1", "members": 3, "campaign_added": 0})
+        kw = self.bulk.call_args[1]
+        fields, values = kw["fields"], kw["values"]
+        self.assertEqual(self.bulk.call_args[0][0], "KOC List Member")
+        by = {v[fields.index("entity_id")]: dict(zip(fields, v)) for v in values}
+        self.assertEqual(by["A"]["fit_bucket"], "Hero Anchor")
+        self.assertEqual(by["D"]["fit_bucket"], "Scale Seeding")
+        self.assertEqual(by["A"]["micro_segment"], "s1")
+        self.assertEqual(by["A"]["predicted_gmv"], 10_000_000)
+        self.assertEqual(by["A"]["source"], "ai_match")
+        self.assertEqual(by["A"]["name"], "KLM-SEG-1-A")
+        self.assertEqual(by["A"]["segment"], "SEG-1")
+        self.assertLessEqual(len(by["A"]["matched_signals"]), 140)
+        self.assertTrue(kw["ignore_duplicates"])
+        row = self.rows["SEG-1"]
+        self.assertEqual(row["status"], "Ready")
+        self.assertEqual(row["segment_name"], "Launch list")
+        self.assertEqual(row["cached_count"], 3)
+        self.assertEqual(row["creator_count"], 3)
+        self.assertAlmostEqual(row["avg_fit_score"], (90 + 85 + 70) / 3.0, places=1)
+        self.assertIn("1,000,000,000", row["ai_prompt_brief"])
+        self.assertIn("Lead with heroes", row["ai_strategy_summary"])
+        plan = self._plan()
+        for k in ("status", "stage", "more_error", "error"):
+            self.assertNotIn(k, plan)
+        self.assertIn("fc_config", plan)
+        self.assertIn("fc_config_version", plan)
+        self.assertEqual(plan["totals"]["koc"], 3)
+        json.dumps(plan)
+
+    def test_save_plan_is_idempotent(self):
+        first = self._save()
+        second = self._save(name="Other name")
+        self.assertEqual(first, second)
+        self.assertEqual(self.bulk.call_count, 1)
+        self.assertEqual(self.rows["SEG-1"]["segment_name"], "Launch list")
+
+    def test_save_plan_rejects_unknown_creator_ids(self):
+        with self.assertRaisesRegex(Exception, "not part of this plan"):
+            self._save({"s1": ["A", "HACKED"]})
+        with self.assertRaisesRegex(Exception, "not part of this plan"):
+            self._save({"nope": ["A"]})
+        self.bulk.assert_not_called()
+        self.assertEqual(self.rows["SEG-1"]["status"], "Draft")
+
+    def test_save_plan_requires_name_and_selection(self):
+        with self.assertRaises(Exception):
+            self._save(name="  ")
+        with self.assertRaises(Exception):
+            self._save({"s1": []})
+
+    def test_save_plan_default_does_not_touch_campaign_members(self):
+        self._save()
+        self.assertEqual([i for i in self.inserted if i.get("doctype") == "KOC Campaign Member"], [])
+
+    def test_save_plan_adds_campaign_members_skipping_existing(self):
+        self.campaign_existing = ["B"]
+        out = self._save(add_to_campaign=1)
+        self.assertEqual(out["campaign_added"], 2)
+        ins = [i for i in self.inserted if i.get("doctype") == "KOC Campaign Member"]
+        self.assertEqual({i["creator"] for i in ins}, {"A", "D"})
+        a = [i for i in ins if i["creator"] == "A"][0]
+        self.assertEqual(a["stage"], "Shortlisted")
+        self.assertEqual(a["campaign"], "KCP-1")
+        self.assertEqual(a["ai_match_score"], 90)
+        self.assertTrue(a["ai_match_reason"])
+
+    def test_save_plan_dedupes_creator_selected_twice(self):
+        out = self._save({"s1": ["A"], "s2": ["D"]})
+        self.assertEqual(out["members"], 2)
+        out2 = planner_edit.save_plan("SEG-1", "x", {"s1": ["A"]}, 0, "bd@ecentric.vn")
+        self.assertEqual(out2["members"], 2)
+
+    # ---------------------------------------------------------------- api
+    def test_api_endpoints_are_post_except_detail(self):
+        with open(api.__file__) as fh:
+            src = fh.read()
+        for fn in ("koc_plan_recount", "koc_plan_add_audience", "koc_plan_save"):
+            self.assertIn('@frappe.whitelist(methods=["POST"])\ndef %s(' % fn, src)
+        self.assertIn("@frappe.whitelist()\ndef koc_plan_segment_detail(", src)
+        self.assertIn("add_to_campaign=0", src)
+
+    def test_api_save_parses_selections_json(self):
+        with mock.patch.object(planner_edit, "save_plan", return_value={"ok": 1}) as sp:
+            out = api.koc_plan_save("SEG-1", "L", json.dumps({"s1": ["A"]}))
+        self.assertEqual(out, {"ok": 1})
+        self.assertEqual(sp.call_args[0][:4], ("SEG-1", "L", {"s1": ["A"]}, 0))
+        with self.assertRaises(Exception):
+            api.koc_plan_save("SEG-1", "L", "[1,2]")
+
+
+class ListAudiencesDraftTests(unittest.TestCase):
+    def test_list_audiences_hides_draft_ai_plans_only(self):
+        frappe.session.user = "bd@ecentric.vn"
+        calls = []
+
+        def get_all(doctype, **kw):
+            calls.append(kw)
+            if kw.get("pluck") == "name":
+                return ["PLAN-1", "PLAN-2"]
+            return []
+
+        with mock.patch.object(frappe, "get_all", side_effect=get_all, create=True):
+            api.list_audiences()
+        drafts_call = calls[0]
+        self.assertEqual(drafts_call["filters"], {"status": "Draft", "segment_type": "AI Curated List"})
+        main = calls[1]
+        self.assertEqual(main["filters"]["name"], ["not in", ["PLAN-1", "PLAN-2"]])
+
+    def test_list_audiences_without_drafts_adds_no_name_filter(self):
+        frappe.session.user = "bd@ecentric.vn"
+        calls = []
+        with mock.patch.object(frappe, "get_all", side_effect=lambda d, **kw: calls.append(kw) or [], create=True):
+            api.list_audiences()
+        self.assertNotIn("name", calls[1]["filters"])
+
+
+if __name__ == "__main__":
+    unittest.main()

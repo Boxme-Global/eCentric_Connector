@@ -249,6 +249,24 @@ def _group_coverage(group, field_coverage):
     return max(vals) if vals else 0.0
 
 
+def cap_hard_groups(hard, soft, field_coverage):
+    """Keep the MAX_HARD_GROUPS best-covered groups hard; the rest become soft preferences. Returns (hard, soft, notes)."""
+    soft = list(soft or [])
+    notes = []
+    groups = hard["groups"]
+    if len(groups) > MAX_HARD_GROUPS:
+        ranked = sorted(range(len(groups)), key=lambda i: (-_group_coverage(groups[i], field_coverage), i))
+        keep = set(ranked[:MAX_HARD_GROUPS])
+        extras = [groups[i] for i in range(len(groups)) if i not in keep]
+        hard = {**hard, "groups": [groups[i] for i in range(len(groups)) if i in keep]}
+        for g in extras:
+            text = _clean_text(" or ".join(_condition_text(c) for c in g["conditions"]), 80)
+            if text:
+                soft.append(text)
+        notes.append(f"Moved {len(extras)} extra condition group(s) to soft preferences.")
+    return hard, soft, notes
+
+
 def _build_hard_and_soft(raw_entry, field_coverage):
     """Returns (hard, soft, notes) or raises ValueError."""
     if not isinstance(raw_entry, dict):
@@ -266,17 +284,8 @@ def _build_hard_and_soft(raw_entry, field_coverage):
     soft = []
     if isinstance(raw_entry.get("soft"), list):
         soft = [_clean_text(s, 80) for s in raw_entry["soft"] if _clean_text(s, 80)][:6]
-    groups = hard["groups"]
-    if len(groups) > MAX_HARD_GROUPS:
-        ranked = sorted(range(len(groups)), key=lambda i: (-_group_coverage(groups[i], field_coverage), i))
-        keep = set(ranked[:MAX_HARD_GROUPS])
-        extras = [groups[i] for i in range(len(groups)) if i not in keep]
-        hard = {**hard, "groups": [groups[i] for i in range(len(groups)) if i in keep]}
-        for g in extras:
-            text = _clean_text(" or ".join(_condition_text(c) for c in g["conditions"]), 80)
-            if text:
-                soft.append(text)
-        notes.append(f"Moved {len(extras)} extra condition group(s) to soft preferences.")
+    hard, soft, cap_notes = cap_hard_groups(hard, soft, field_coverage)
+    notes.extend(cap_notes)
     return hard, soft, notes
 
 

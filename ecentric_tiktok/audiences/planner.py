@@ -109,7 +109,7 @@ def _loads(text):
 
 def _load_row(plan_id):
     return frappe.db.get_value("KOC Segment", plan_id,
-                               ["name", "owner", "segment_type", "target_campaign", "ai_plan_json"],
+                               ["name", "owner", "segment_type", "target_campaign", "status", "ai_plan_json"],
                                as_dict=True)
 
 
@@ -304,11 +304,9 @@ def _apply_overrides(cfg, overrides):
 
 # ---------------------------------------------------------------- pools
 
-def _pool_where(defn, target):
-    where, params = compile_segment_where(defn, "KOC", shop_context=target.get("tiktok_shop_id") or None,
-                                          blacklist_mode="exclude", alias="main")
-    clauses = [where]
-    params = list(params)
+def exclusion_clauses(target):
+    """SQL clauses shared by every pool: not already in the campaign, not in an industry cooldown."""
+    clauses, params = [], []
     if target.get("campaign"):
         clauses.append("NOT EXISTS (SELECT 1 FROM `tabKOC Campaign Member` cm "
                        "WHERE cm.campaign = %s AND cm.creator = main.name)")
@@ -317,7 +315,14 @@ def _pool_where(defn, target):
         clauses.append("NOT (COALESCE(main.cooldown_industry, '') = %s AND main.cooldown_until IS NOT NULL "
                        "AND main.cooldown_until > %s)")
         params.extend([target["category_id"], str(frappe.utils.now())[:19]])
-    return " AND ".join(clauses), params
+    return clauses, params
+
+
+def _pool_where(defn, target):
+    where, params = compile_segment_where(defn, "KOC", shop_context=target.get("tiktok_shop_id") or None,
+                                          blacklist_mode="exclude", alias="main")
+    extra, extra_params = exclusion_clauses(target)
+    return " AND ".join([where] + extra), list(params) + extra_params
 
 
 def pool_count(defn, target):
@@ -409,6 +414,11 @@ def segment_pool(defn, target, cfg, role, take_cap, calib, level_median, soft=No
            + " ORDER BY main.ecentric_client_shop_count DESC, main.priority_score DESC, main.effective_gmv DESC"
            + " LIMIT %s")
     creators = frappe.db.sql(sql, params + [limit], as_dict=True) or []
+    return count, score_creators(creators, target, cfg, role, calib, level_median, parsed)
+
+
+def score_creators(creators, target, cfg, role, calib, level_median, parsed_soft=None):
+    """Fit-score and forecast raw KOC Creator rows (shared by segment pools and list pools)."""
     links, posted = _links_by_creator([c["name"] for c in creators], target.get("campaign") or "")
     related = cfg.get("related_categories") or []
     out = []
@@ -417,7 +427,7 @@ def segment_pool(defn, target, cfg, role, take_cap, calib, level_median, soft=No
         res = score_creator_fit(c, target, shop_links=c_links)
         if not res:
             continue
-        bonus = min(10.0, 2.0 * _soft_met(c, parsed))
+        bonus = min(10.0, 2.0 * _soft_met(c, parsed_soft or []))
         tier = relationship_tier(c, c_links, target, c["name"] in posted)
         f = forecast_creator(c, target, cfg, role, tier, _tap_per_shop(c_links, target), calib, level_median)
         out.append({
@@ -426,7 +436,7 @@ def segment_pool(defn, target, cfg, role, take_cap, calib, level_median, soft=No
             "signals": res["matched_signals"], "nickname": c.get("nickname") or c["name"],
             "level": c.get("creator_level") or "",
         })
-    return count, out
+    return out
 
 
 def self_repair_zero(defn, coverage, count_fn):

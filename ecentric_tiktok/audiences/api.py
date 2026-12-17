@@ -395,6 +395,11 @@ def list_audiences(tab="all", entity_type="", q=""):
     """List Segments & Lists using cached_count (zero per-row COUNT(*)), plus starred sidebar shortcuts."""
     _assert_internal_ops_user()
     filters = {}
+    # In-progress AI plans (Draft AI Curated List) are working state, not audiences; ordinary drafts stay visible.
+    draft_plans = frappe.get_all("KOC Segment", filters={"status": "Draft", "segment_type": "AI Curated List"},
+                                 pluck="name") or []
+    if draft_plans:
+        filters["name"] = ["not in", draft_plans]
     if tab == "segments":
         filters["audience_mode"] = "Segment"
     elif tab == "lists":
@@ -1127,3 +1132,46 @@ def koc_plan_more(plan_id):
     user = _assert_ops_write_user()
     from . import planner
     return planner.start_more(plan_id, user)
+
+
+def _json_arg(text, expect, label):
+    try:
+        value = json.loads(text) if isinstance(text, str) else text
+    except ValueError:
+        frappe.throw(frappe._("%s must be valid JSON.") % label)
+    if not isinstance(value, expect):
+        frappe.throw(frappe._("%s has the wrong shape.") % label)
+    return value
+
+
+@frappe.whitelist(methods=["POST"])
+def koc_plan_recount(plan_id, segment_key, definition_json):
+    """Validate a micro segment's edited conditions, recount and re-rank it, and re-allocate the plan."""
+    user = _assert_ops_write_user()
+    from . import planner_edit
+    return planner_edit.recount_segment(plan_id, segment_key, _json_arg(definition_json, dict, "Definition"), user)
+
+
+@frappe.whitelist(methods=["POST"])
+def koc_plan_add_audience(plan_id, segment_name):
+    """Add an existing ready Segment (its conditions) or List (its members) to the plan as a micro segment."""
+    user = _assert_ops_write_user()
+    from . import planner_edit
+    return planner_edit.add_audience(plan_id, segment_name, user)
+
+
+@frappe.whitelist()
+def koc_plan_segment_detail(plan_id, segment_key):
+    """Lazy aggregate stats of one micro segment (contactable %, sample fulfillment, TAP, independence)."""
+    user = _assert_internal_ops_user()
+    from . import planner_edit
+    return planner_edit.segment_detail(plan_id, segment_key, user)
+
+
+@frappe.whitelist(methods=["POST"])
+def koc_plan_save(plan_id, list_name, selections_json, add_to_campaign=0):
+    """Snapshot the selected KOCs into the plan's static list (idempotent); optionally shortlist them in the campaign."""
+    user = _assert_ops_write_user()
+    from . import planner_edit
+    return planner_edit.save_plan(plan_id, list_name, _json_arg(selections_json, dict, "Selections"),
+                                  int(add_to_campaign or 0), user)

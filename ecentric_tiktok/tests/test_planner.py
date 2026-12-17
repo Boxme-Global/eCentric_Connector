@@ -346,7 +346,32 @@ class PlanOrchestrationTests(unittest.TestCase):
         def set_value(doctype, name, field, value=None, **kw):
             rows[name][field] = value
 
+        self.events = []
+        events = self.events
+
+        class _Lock:
+            def __enter__(self_):
+                events.append("lock_enter")
+
+            def __exit__(self_, *a):
+                events.append("lock_exit")
+
+        self.lock_calls = []
+
+        def lock(key, **kw):
+            self.lock_calls.append((key, kw))
+            return _Lock()
+
+        def get_all(doctype, filters=None, fields=None, order_by=None, limit=None):
+            if doctype != "KOC Segment":
+                return []
+            return [{"name": n} for n, r in rows.items()
+                    if r["owner"] == filters["owner"] and r["target_campaign"] == filters["target_campaign"]]
+
         self.patches = [
+            mock.patch.object(frappe.cache(), "lock", side_effect=lock, create=True),
+            mock.patch.object(frappe.db, "rollback", create=True),
+            mock.patch.object(frappe, "get_all", side_effect=get_all, create=True),
             mock.patch.object(frappe, "get_doc", side_effect=get_doc, create=True),
             mock.patch.object(frappe, "enqueue", create=True),
             mock.patch.object(frappe, "log_error", create=True),
@@ -358,6 +383,7 @@ class PlanOrchestrationTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.enqueue = frappe.enqueue
+        self.enqueue.side_effect = lambda *a, **k: self.events.append("enqueue")
 
     def _start(self, goal=500_000_000, user="bd@ecentric.vn", **kw):
         frappe.session.user = user
@@ -582,3 +608,156 @@ class PlanOrchestrationTests(unittest.TestCase):
         self.assertEqual(res["plan_id"], pid)
         self.assertEqual(self.enqueue.call_args[1]["mode"], "more")
         self.assertEqual(self._plan(pid)["status"], "queued")
+
+
+    # --- review fixes (round 1)
+    def test_start_critical_section_runs_under_distributed_lock(self):
+        self._start()
+        self.assertEqual(self.events, ["lock_enter", "enqueue", "lock_exit"])
+        key, kw = self.lock_calls[0]
+        self.assertTrue(key.startswith("ec_plan:start:KCP-1:"))
+        self.assertEqual((kw["timeout"], kw["blocking_timeout"]), (15, 5))
+        self._start()  # second call while active: same plan, no second enqueue
+        self.assertEqual(self.events.count("enqueue"), 1)
+
+    def test_start_more_runs_under_lock_and_enqueues_once(self):
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        del self.events[:]
+        planner.start_more(pid, "bd@ecentric.vn")
+        planner.start_more(pid, "bd@ecentric.vn")
+        self.assertEqual(self.events, ["lock_enter", "enqueue", "lock_exit", "lock_enter", "lock_exit"])
+
+    def test_running_plan_found_after_lock_ttl_expiry(self):
+        pid = self._start()["plan_id"]
+        frappe.cache().store.clear()  # lock TTL gone, job still running
+        self.assertEqual(self._start()["plan_id"], pid)
+        self.assertEqual(self.events.count("enqueue"), 1)
+
+    def test_lock_ttl_covers_job_timeout_and_is_refreshed(self):
+        self.assertGreaterEqual(planner.LOCK_TTL, 420)
+        pid = self._start()["plan_id"]
+        frappe.cache().store.clear()
+        self._run_job(pid)
+        self.assertEqual(frappe.cache().store["ec_plan:lock:KCP-1:" + planner._hash("bd@ecentric.vn")], pid)
+
+    def test_stale_active_plan_is_expired_and_new_plan_allowed(self):
+        pid = self._start()["plan_id"]
+        plan = self._plan(pid)
+        plan["created"] = "2026-12-16 02:00:00"  # 100 min before stubbed now
+        self.rows[pid]["ai_plan_json"] = json.dumps(plan)
+        new = self._start()
+        self.assertNotEqual(new["plan_id"], pid)
+        self.assertEqual(self._plan(pid)["status"], "failed")
+
+    def test_stale_more_job_restores_done_so_more_can_restart(self):
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        planner.start_more(pid, "bd@ecentric.vn")
+        plan = self._plan(pid)
+        plan["updated"] = "2026-12-16 02:00:00"
+        self.rows[pid]["ai_plan_json"] = json.dumps(plan)
+        res = planner.start_more(pid, "bd@ecentric.vn")
+        self.assertEqual(res["status"], "queued")
+        self.assertEqual(self.events.count("enqueue"), 3)
+
+    def test_failed_more_job_keeps_plan_done_with_more_error(self):
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        before = self._plan(pid)
+        planner.start_more(pid, "bd@ecentric.vn")
+
+        def boom(*a, **k):
+            raise RuntimeError("SELECT secret")
+
+        fresh = _ai_plan("fresh")
+        fresh["segments"][0]["hard"]["groups"][0]["conditions"][0]["value"] = "L7"
+        self._run_job(pid, ai=fresh, pool=boom, mode="more")
+        st = planner.plan_status(pid, "bd@ecentric.vn")
+        self.assertEqual(st["status"], "done")
+        self.assertTrue(st["more_error"])
+        self.assertNotIn("SELECT", json.dumps(st))
+        self.assertEqual(st["segments"], before["segments"])
+        self.assertEqual(st["picks"], before["picks"])
+        self.assertEqual(set(st["candidates"]), {"hero"})
+
+    def test_successful_more_job_clears_more_error(self):
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        plan = self._plan(pid)
+        plan["more_error"] = "x"
+        self.rows[pid]["ai_plan_json"] = json.dumps(plan)
+        more = _ai_plan("fresh")
+        more["segments"][0]["hard"]["groups"][0]["conditions"][0]["value"] = "L7"
+        self._run_job(pid, ai=more, mode="more")
+        self.assertNotIn("more_error", self._plan(pid))
+
+    def test_plan_status_caps_candidates_per_segment_in_allocation_order(self):
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        many = [_cand("X%d" % i, exp=float(1000 + i)) for i in range(300)]
+        frappe.cache().store["ec_plan:cand:" + pid] = {"hero": many}
+        out = planner.plan_status(pid, "bd@ecentric.vn")["candidates"]["hero"]
+        self.assertEqual(len(out), 100)  # take=2 -> max(4, 100)
+        self.assertEqual(out[0]["creator"], "X299")
+        picked = self._plan(pid)["picks"]["hero"]
+        self.assertEqual(picked, ["C1", "C2"])
+
+    def test_non_vnd_dedupes_creators_across_segments(self):
+        self.campaign["currency"] = "THB"
+        pid = self._start()["plan_id"]
+        hi = [_cand("A", 9_000_000.0), _cand("B", 8_000_000.0)]
+        lo = [_cand("A", 1_000_000.0), _cand("C", 1_000_000.0)]
+        pools = iter([(2, lo), (2, hi)])  # first plan segment is the LOW-potential one
+        self._run_job(pid, ai=_ai_plan("low", "high"), pool=lambda *a, **k: next(pools))
+        plan = self._plan(pid)
+        self.assertEqual(plan["picks"]["high"], ["A", "B"])
+        self.assertEqual(plan["picks"]["low"], ["C"])
+        self.assertEqual(plan["totals"]["koc"], 3)
+
+    def test_overrides_allowlisted_and_clamped(self):
+        clean = planner.sanitize_overrides({"safety_margin": 5, "accept_hero": -1, "post_rate": "0.5", "budget": -10,
+                                            "commission": 0.9, "level_fees": {"L8": 1}, "accept_seeding": "nan",
+                                            "return_rate": 0.2})
+        self.assertEqual(clean, {"safety_margin": 1.0, "accept_hero": 0.0, "post_rate": 0.5, "budget": 0.0})
+        cfg = planner._apply_overrides(dict(planner.DEFAULT_CONFIG), {"commission": 0.9, "post_rate": 2})
+        self.assertEqual(cfg["commission"], planner.DEFAULT_CONFIG["commission"])
+        self.assertEqual(cfg["post_rate"], 1.0)
+        pid = planner.start_plan("KCP-1", "GMV", 100, "", {"commission": 5, "budget": 7}, "bd@ecentric.vn")["plan_id"]
+        self.assertEqual(self._plan(pid)["overrides"], {"budget": 7.0})
+
+    def test_budget_override_reaches_allocation(self):
+        pid = self._start()["plan_id"]
+        plan = self._plan(pid)
+        plan["overrides"] = {"budget": 123.0}
+        self.rows[pid]["ai_plan_json"] = json.dumps(plan)
+        with mock.patch.object(planner, "allocate", wraps=planner.allocate) as al:
+            self._run_job(pid)
+        self.assertEqual(al.call_args[0][4]["budget"], 123.0)
+
+    def test_db_error_loading_row_ends_failed_not_queued(self):
+        pid = self._start()["plan_id"]
+        real = frappe.db.get_value
+        calls = {"n": 0}
+
+        def flaky(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError(1213, "Deadlock found SELECT secret")
+            return real(*a, **k)
+
+        with mock.patch.object(frappe.db, "get_value", side_effect=flaky):
+            planner.run_plan_job(pid, "bd@ecentric.vn")
+        self.assertEqual(self._plan(pid)["status"], "failed")
+        frappe.db.rollback.assert_called()
+        logged = " ".join(str(v) for v in frappe.log_error.call_args_list[0][1].values())
+        self.assertIn("db_code=1213", logged)
+        self.assertNotIn("SELECT", logged)
+        self.assertNotIn("Deadlock", logged)
+
+    def test_enqueue_endpoints_are_post_only(self):
+        import inspect
+        from ecentric_tiktok.audiences import api
+        src = inspect.getsource(api)
+        for name in ("koc_plan_start", "koc_plan_more"):
+            self.assertIn('@frappe.whitelist(methods=["POST"])\ndef %s(' % name, src)

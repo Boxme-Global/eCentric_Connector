@@ -7,6 +7,7 @@ import copy
 import datetime as dt
 import hashlib
 import json
+import math
 import re
 
 import frappe
@@ -30,11 +31,17 @@ GOAL_MAX = 1e12
 MAX_PLAN_SEGMENTS = 8
 MAX_CACHED_PER_SEGMENT = 1000
 DAY = 86400
-LOCK_TTL = 120
+LOCK_TTL = 420  # job timeout (300) + slack; refreshed on every stage change
+STALE_SECONDS = 600
+START_LOCK_TIMEOUT = 15
+START_LOCK_WAIT = 5
 COUNT_TTL = 600
 PLAN_SEGMENT_TYPE = "AI Curated List"
 ACTIVE_STATUSES = ("queued", "running")
 FRIENDLY_ERROR = "Could not build the plan. Please try again."
+FRIENDLY_MORE_ERROR = "Could not add more segments. Your plan is unchanged."
+STALE_ERROR = "The plan took too long and was stopped. Please try again."
+OVERRIDE_FRACTIONS = ("safety_margin", "accept_hero", "accept_conversion", "accept_seeding", "post_rate")
 CANDIDATE_COLS = [
     "name", "nickname", "creator_level", "followers", "priority_score", "primary_category_link",
     "category_ids_csv", "category_group", "buyer_price_band", "channel_strength", "audience_gender_focus",
@@ -274,10 +281,24 @@ def load_forecast_inputs(campaign_doc):
     return cfg, calib, _level_median(_category_group(cat))
 
 
+def sanitize_overrides(overrides):
+    """Allowlist + clamp the constants the UI may override for one plan; everything else is ignored."""
+    out = {}
+    for k, v in (overrides or {}).items() if isinstance(overrides, dict) else ():
+        n = _num(v)
+        if n is None or not math.isfinite(n):
+            continue
+        if k in OVERRIDE_FRACTIONS:
+            out[k] = min(1.0, max(0.0, n))
+        elif k == "budget":
+            out[k] = max(0.0, n)
+    return out
+
+
 def _apply_overrides(cfg, overrides):
-    for k, v in (overrides or {}).items():
-        if k in DEFAULT_CONFIG and isinstance(DEFAULT_CONFIG[k], (int, float)) and _num(v) is not None:
-            cfg[k] = _num(v)
+    for k, v in sanitize_overrides(overrides).items():
+        if k in OVERRIDE_FRACTIONS:
+            cfg[k] = v
     return cfg
 
 
@@ -430,13 +451,47 @@ def _user_lock_key(campaign_name, user):
     return "ec_plan:lock:%s:%s" % (campaign_name, _hash(user))
 
 
+def _start_lock(campaign_name, user):
+    return frappe.cache().lock("ec_plan:start:%s:%s" % (campaign_name, _hash(user)),
+                               timeout=START_LOCK_TIMEOUT, blocking_timeout=START_LOCK_WAIT)
+
+
+def _age_seconds(plan):
+    try:
+        then = dt.datetime.strptime(str(plan.get("updated") or plan.get("created"))[:19], "%Y-%m-%d %H:%M:%S")
+        now = dt.datetime.strptime(str(frappe.utils.now())[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return 0
+    return (now - then).total_seconds()
+
+
+def _expire_if_stale(plan_id, plan):
+    """A queued/running plan with no progress for STALE_SECONDS (worker killed) no longer blocks anything."""
+    if plan.get("status") not in ACTIVE_STATUSES or _age_seconds(plan) <= STALE_SECONDS:
+        return False
+    if plan.get("segments"):  # a stalled 'more' job: the previous plan body is still good
+        plan.update({"status": "done", "stage": "forecast", "more_error": STALE_ERROR})
+    else:
+        plan.update({"status": "failed", "error": STALE_ERROR})
+    _save_plan(plan_id, plan)
+    return True
+
+
 def _active_plan(campaign_name, user):
-    plan_id = _cache_get(_user_lock_key(campaign_name, user))
-    if not plan_id:
-        return None
-    row = _load_row(plan_id)
-    if row and _loads(row.get("ai_plan_json")).get("status") in ACTIVE_STATUSES:
-        return plan_id
+    candidates = []
+    cached = _cache_get(_user_lock_key(campaign_name, user))
+    if cached:
+        candidates.append(cached)
+    for r in frappe.get_all("KOC Segment", filters={"owner": user, "target_campaign": campaign_name,
+                                                    "segment_type": PLAN_SEGMENT_TYPE, "status": "Draft"},
+                            fields=["name"], order_by="creation desc", limit=5) or []:
+        if r["name"] not in candidates:
+            candidates.append(r["name"])
+    for plan_id in candidates:
+        row = _load_row(plan_id)
+        plan = _loads((row or {}).get("ai_plan_json"))
+        if plan.get("status") in ACTIVE_STATUSES and not _expire_if_stale(plan_id, plan):
+            return plan_id
     return None
 
 
@@ -465,29 +520,31 @@ def start_plan(campaign_name, goal_type, goal_value, note, overrides, user):
     if not isinstance(overrides, dict):
         overrides = {}
 
-    existing = _active_plan(campaign_name, user)
-    if existing:
-        return {"plan_id": existing, "status": _loads(_load_row(existing).get("ai_plan_json")).get("status")}
+    with _start_lock(campaign_name, user):
+        existing = _active_plan(campaign_name, user)
+        if existing:
+            return {"plan_id": existing, "status": _loads(_load_row(existing).get("ai_plan_json")).get("status")}
 
-    campaign = frappe.get_doc("KOC Campaign", campaign_name)
-    plan = {"v": 1, "status": "queued", "stage": "brief", "error": "", "campaign": campaign_name,
-            "goal": {"type": goal_type, "value": int(value) if value == int(value) else value},
-            "note": clean_note, "overrides": overrides, "created": str(frappe.utils.now())[:19]}
-    doc = frappe.get_doc({
-        "doctype": "KOC Segment",
-        "segment_name": ("AI plan · %s · %s" % (campaign_name, str(frappe.utils.now())[:16]))[:140],
-        "segment_type": PLAN_SEGMENT_TYPE, "status": "Draft", "audience_mode": "List", "entity_type": "KOC",
-        "target_campaign": campaign_name,
-        "target_organization": _get(campaign, "organization"),
-        "target_shop": _get(campaign, "tiktok_shop"),
-        "primary_category": _get(campaign, "primary_category"),
-        "ai_plan_json": json.dumps(plan, default=str, separators=(",", ":")),
-    })
-    doc.insert()
-    frappe.db.commit()
-    _cache_set(_user_lock_key(campaign_name, user), doc.name, LOCK_TTL)
-    _enqueue(doc.name, user, "initial")
-    return {"plan_id": doc.name, "status": "queued"}
+        campaign = frappe.get_doc("KOC Campaign", campaign_name)
+        plan = {"v": 1, "status": "queued", "stage": "brief", "error": "", "campaign": campaign_name,
+                "goal": {"type": goal_type, "value": int(value) if value == int(value) else value},
+                "note": clean_note, "overrides": sanitize_overrides(overrides),
+                "created": str(frappe.utils.now())[:19]}
+        doc = frappe.get_doc({
+            "doctype": "KOC Segment",
+            "segment_name": ("AI plan · %s · %s" % (campaign_name, str(frappe.utils.now())[:16]))[:140],
+            "segment_type": PLAN_SEGMENT_TYPE, "status": "Draft", "audience_mode": "List", "entity_type": "KOC",
+            "target_campaign": campaign_name,
+            "target_organization": _get(campaign, "organization"),
+            "target_shop": _get(campaign, "tiktok_shop"),
+            "primary_category": _get(campaign, "primary_category"),
+            "ai_plan_json": json.dumps(plan, default=str, separators=(",", ":")),
+        })
+        doc.insert()
+        frappe.db.commit()
+        _cache_set(_user_lock_key(campaign_name, user), doc.name, LOCK_TTL)
+        _enqueue(doc.name, user, "initial")
+        return {"plan_id": doc.name, "status": "queued"}
 
 
 def _assert_plan_access(row, user):
@@ -500,24 +557,29 @@ def _assert_plan_access(row, user):
 def start_more(plan_id, user):
     row = _load_row(plan_id)
     _assert_plan_access(row, user)
-    plan = _loads(row.get("ai_plan_json"))
-    if plan.get("status") in ACTIVE_STATUSES:
-        return {"plan_id": plan_id, "status": plan["status"]}
-    if plan.get("status") != "done" or not plan.get("segments"):
-        frappe.throw("The plan is not ready for more suggestions.")
-    plan.update({"status": "queued", "stage": "brief", "error": ""})
-    _save_plan(plan_id, plan)
-    _cache_set(_user_lock_key(row.get("target_campaign"), user), plan_id, LOCK_TTL)
-    _enqueue(plan_id, user, "more")
-    return {"plan_id": plan_id, "status": "queued"}
+    campaign_name = row.get("target_campaign")
+    with _start_lock(campaign_name, user):
+        row = _load_row(plan_id)
+        plan = _loads(row.get("ai_plan_json"))
+        if plan.get("status") in ACTIVE_STATUSES and not _expire_if_stale(plan_id, plan):
+            return {"plan_id": plan_id, "status": plan["status"]}
+        if plan.get("status") != "done" or not plan.get("segments"):
+            frappe.throw("The plan is not ready for more suggestions.")
+        plan.update({"status": "queued", "stage": "brief", "error": "", "more_error": ""})
+        _save_plan(plan_id, plan)
+        _cache_set(_user_lock_key(campaign_name, user), plan_id, LOCK_TTL)
+        _enqueue(plan_id, user, "more")
+        return {"plan_id": plan_id, "status": "queued"}
 
 
 # ---------------------------------------------------------------- job
 
-def _set_stage(plan_id, plan, stage):
+def _set_stage(plan_id, plan, stage, user):
     plan["status"] = "running"
     plan["stage"] = stage
     _save_plan(plan_id, plan)
+    if plan.get("campaign"):  # keep the per-user lock alive for as long as the job makes progress
+        _cache_set(_user_lock_key(plan["campaign"], user), plan_id, LOCK_TTL)
 
 
 def _unique_key(key, taken):
@@ -562,15 +624,22 @@ def _seg_range(cands, picked):
     return lo, mid, hi
 
 
-def _finalize(plan, segments, cand_cache, cfg, target, campaign, forecast_available):
+def _potential(segment, cands):
+    top = sorted(cands, key=lambda c: (-(c["fit"] * c["f"]["exp_gmv"]), c.get("same_cat_rank", 0)))[:segment["take"]]
+    return sum(c["f"]["exp_gmv"] for c in top) / len(top) if top else 0.0
+
+
+def _finalize(plan, segments, cand_cache, cfg, campaign, forecast_available):
+    """Allocate picks and return NEW segment dicts (stored segments are never mutated)."""
     goal = plan["goal"]
-    budget = _num(_get(campaign, "budget")) or None
+    overrides = sanitize_overrides(plan.get("overrides"))
+    budget = overrides["budget"] if "budget" in overrides else _num(_get(campaign, "budget"))
+    budget = budget or None
     cast = _num(_get(campaign, "max_cast_buying_budget")) or None
     min_posting = _num(_get(campaign, "target_creators")) or None
+    segments = [{k: v for k, v in s.items() if k not in ("selected", "gmv", "nmv_tr", "cost")} for s in segments]
     live = [s for s in segments if s["enabled"]]
     picks = {s["key"]: [] for s in segments}
-    for s in segments:
-        s.pop("selected", None)
     if forecast_available:
         alloc = allocate([{"key": s["key"], "take_cap": s["take"], "candidates": cand_cache[s["key"]],
                            "order": i} for i, s in enumerate(live)],
@@ -580,15 +649,22 @@ def _finalize(plan, segments, cand_cache, cfg, target, campaign, forecast_availa
         plan["totals"], plan["unmet"] = alloc["totals"], alloc["unmet"]
         for s in segments:
             st = alloc["seg_totals"].get(s["key"], {"koc": 0, "gmv_tr": 0, "nmv_tr": 0, "cost_tr": 0})
-            lo, mid, hi = _seg_range(cand_cache.get(s["key"], []), picks[s["key"]])
+            lo, _mid, hi = _seg_range(cand_cache.get(s["key"], []), picks[s["key"]])
             s.update({"selected": st["koc"], "gmv": [int(lo / 1e6 + 0.5), st["gmv_tr"], int(hi / 1e6 + 0.5)],
                       "nmv_tr": st["nmv_tr"], "cost": st["cost_tr"]})
     else:
-        for s in live:
-            ranked = sorted(cand_cache[s["key"]], key=lambda c: -c["fit"])
-            picks[s["key"]] = [c["creator"] for c in ranked[:s["take"]]]
+        seen = set()  # higher-potential segment (then plan order) wins a creator shared by several segments
+        order = sorted(enumerate(live), key=lambda t: (-_potential(t[1], cand_cache[t[1]["key"]]), t[0]))
+        for _i, s in order:
+            ranked = sorted(cand_cache[s["key"]], key=lambda c: (-c["fit"], c.get("same_cat_rank", 0)))
+            for c in ranked:
+                if len(picks[s["key"]]) >= s["take"]:
+                    break
+                if c["creator"] not in seen:
+                    seen.add(c["creator"])
+                    picks[s["key"]].append(c["creator"])
             s["selected"] = len(picks[s["key"]])
-        plan["totals"] = {"koc": sum(len(v) for v in picks.values())}
+        plan["totals"] = {"koc": len(seen)}
         plan["unmet"] = []
     plan["picks"] = picks
     plan["segments"] = segments
@@ -613,11 +689,11 @@ def _run(plan_id, user, mode, plan, campaign, state):
     goal = plan["goal"]
 
     state["stage"] = "brief"
-    _set_stage(plan_id, plan, "brief")
+    _set_stage(plan_id, plan, "brief", user)
     ctx = build_context(campaign)
     ctx.update({"goal_type": goal["type"], "goal_value": goal["value"], "note": plan.get("note", "")})
     coverage = ctx.get("field_coverage") or {}
-    existing = list(plan.get("segments") or []) if mode == "more" else []
+    existing = copy.deepcopy(plan.get("segments") or []) if mode == "more" else []
     more = None
     if mode == "more":
         totals = plan.get("totals") or {}
@@ -628,8 +704,8 @@ def _run(plan_id, user, mode, plan, campaign, state):
     result = run_ai_plan(ctx, runtime_cfg, store, user, more=more)
 
     state["stage"] = "segments"
-    _set_stage(plan_id, plan, "segments")
-    cand_cache = (_cache_get("ec_plan:cand:" + plan_id) or {}) if mode == "more" else {}
+    _set_stage(plan_id, plan, "segments", user)
+    cand_cache = dict(_cache_get("ec_plan:cand:" + plan_id) or {}) if mode == "more" else {}
     segments = []
     for s in existing:
         if s["key"] not in cand_cache:  # cache expired: rebuild this segment's pool
@@ -654,8 +730,8 @@ def _run(plan_id, user, mode, plan, campaign, state):
         cand_cache[item["key"]] = cands
 
     state["stage"] = "forecast"
-    _set_stage(plan_id, plan, "forecast")
-    _finalize(plan, segments, cand_cache, cfg, target, campaign, forecast_available)
+    _set_stage(plan_id, plan, "forecast", user)
+    _finalize(plan, segments, cand_cache, cfg, campaign, forecast_available)
     engine = result.get("engine") or {}
     plan["models"] = {"analysis": engine.get("analysis", ""), "decision": engine.get("decision", ""),
                       "fallback": bool(engine.get("fallback")), "fallback_reason": engine.get("fallback_reason", "")}
@@ -666,26 +742,45 @@ def _run(plan_id, user, mode, plan, campaign, state):
     plan["currency"] = currency or "VND"
     plan["assumptions"] = _assumptions(cfg, target)
     plan["status"], plan["stage"], plan["error"] = "done", "forecast", ""
+    plan.pop("more_error", None)
     _cache_set("ec_plan:cand:" + plan_id, cand_cache, DAY)
     _save_plan(plan_id, plan)
 
 
+def _db_error_code(exc):
+    code = exc.args[0] if getattr(exc, "args", None) else None
+    return code if isinstance(code, int) else None
+
+
 def run_plan_job(plan_id, user, mode="initial"):
-    state = {"stage": "brief"}
-    row = _load_row(plan_id)
-    plan = _loads((row or {}).get("ai_plan_json"))
+    state = {"stage": "brief", "snapshot": None}
     try:
+        row = _load_row(plan_id)
+        plan = _loads((row or {}).get("ai_plan_json"))
+        if mode == "more":
+            state["snapshot"] = copy.deepcopy(plan)  # restored if the job fails: a good plan is never lost
         campaign = frappe.get_doc("KOC Campaign", row["target_campaign"])
         _run(plan_id, user, mode, plan, campaign, state)
     except Exception as exc:
-        # Never log SQL, keys or creator data: class name and stage only.
+        # Never log SQL, keys or creator data: class name, stage and integer DB error code only.
+        code = _db_error_code(exc)
         frappe.log_error(title="AI KOC plan job failed",
-                         message="plan=%s stage=%s error_type=%s" % (plan_id, state["stage"], type(exc).__name__))
-        plan.update({"status": "failed", "stage": state["stage"], "error": FRIENDLY_ERROR})
+                         message="plan=%s stage=%s error_type=%s%s" % (
+                             plan_id, state["stage"], type(exc).__name__,
+                             " db_code=%d" % code if code is not None else ""))
         try:
+            frappe.db.rollback()
+            plan = state["snapshot"]
+            if plan is None:
+                plan = _loads((_load_row(plan_id) or {}).get("ai_plan_json"))
+            if mode == "more" and plan.get("segments"):
+                plan.update({"status": "done", "stage": "forecast", "more_error": FRIENDLY_MORE_ERROR})
+                plan["notes"] = list(plan.get("notes") or []) + [FRIENDLY_MORE_ERROR]
+            else:
+                plan.update({"status": "failed", "stage": state["stage"], "error": FRIENDLY_ERROR})
             _save_plan(plan_id, plan)
         except Exception:
-            pass
+            frappe.log_error(title="AI KOC plan job: could not record failure", message="plan=%s" % plan_id)
 
 
 # ---------------------------------------------------------------- status
@@ -704,6 +799,13 @@ def _trim_candidate(c, money):
     return out
 
 
+def _capped(cands, take, picked):
+    """Allocation order, limited to max(2*take, 100); picked creators always stay."""
+    ranked = sorted(cands, key=lambda c: (-(c["fit"] * c["f"]["exp_gmv"]), c.get("same_cat_rank", 0)))
+    cap = max(2 * int(take or 0), 100)
+    return ranked[:cap] + [c for c in ranked[cap:] if c["creator"] in picked]
+
+
 def plan_status(plan_id, user):
     row = _load_row(plan_id)
     _assert_plan_access(row, user)
@@ -715,5 +817,8 @@ def plan_status(plan_id, user):
         if cached is None:
             out["candidates_expired"] = True
         else:
-            out["candidates"] = {k: [_trim_candidate(c, money) for c in v] for k, v in cached.items()}
+            takes = {s["key"]: s.get("take") or 0 for s in plan.get("segments") or []}
+            picked = {cid for ids in (plan.get("picks") or {}).values() for cid in ids}
+            out["candidates"] = {k: [_trim_candidate(c, money) for c in _capped(v, takes.get(k, 0), picked)]
+                                 for k, v in cached.items()}
     return out

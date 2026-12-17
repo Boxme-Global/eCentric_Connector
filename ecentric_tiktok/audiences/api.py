@@ -1097,7 +1097,7 @@ def ensure_indexes():
     return {"status": "ok"}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def koc_plan_start(campaign_name, goal_type="GMV", goal_value=0, note="", overrides_json=""):
     """Start the async AI KOC plan job for a campaign (one active job per user and campaign)."""
     user = _assert_ops_write_user()
@@ -1121,7 +1121,7 @@ def koc_plan_status(plan_id):
     return planner.plan_status(plan_id, user)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def koc_plan_more(plan_id):
     """Ask the AI for additional segments to close the remaining gap (async job)."""
     user = _assert_ops_write_user()

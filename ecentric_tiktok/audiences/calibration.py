@@ -93,13 +93,14 @@ def compute_calibration(member_rows, cfg, cfg_for=None):
 
 
 def calib_for_category(cache_value, category):
-    """Flat {"accept": {role: m}, "post": m, "gmv": m} for one category; neutral 1.0 where unknown."""
+    """Flat {"accept": {role: m}, "post": m, "gmv": m, "n": decided-outcome rows} for one category; neutral 1.0 where unknown."""
     cv = cache_value if isinstance(cache_value, dict) else {}
     acc = (cv.get("accept") or {}).get(category) or {}
     return {
         "accept": {r: (acc.get(r) or 1.0) for r in NEUTRAL_ROLES},
         "post": (cv.get("post") or {}).get(category) or 1.0,
         "gmv": (cv.get("gmv") or {}).get(category) or 1.0,
+        "n": int((cv.get("n") or {}).get(category) or 0),
     }
 
 

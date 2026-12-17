@@ -652,6 +652,56 @@ class PlanOrchestrationTests(unittest.TestCase):
             st = planner.plan_status(pid, "bd@ecentric.vn")
         self.assertTrue(st["constraints"]["cast_budget_hidden"])
 
+    def test_plan_has_history_n_and_excluded_counts(self):
+        frappe.cache().set_value("ec_plan:calib", {"accept": {}, "post": {}, "gmv": {}, "n": {"CAT": 12}})
+        pid = self._start(goal=15_000_000)["plan_id"]
+        sqls = []
+
+        def sql(q, params=None, **kw):
+            sqls.append((q, params))
+            return [[4]] if "is_system_blacklisted" in q and "UNION" in q or "tabKOC Blacklist" in q else [[2]]
+
+        cfg = dict(planner.DEFAULT_CONFIG)
+        calib = {"gmv": 1.0, "post": 1.0, "accept": {"Hero": 1.0, "Conversion": 1.0, "Seeding": 1.0}, "n": 12}
+        with mock.patch.object(planner, "load_forecast_inputs", return_value=(cfg, calib, {})), \
+                mock.patch.object(planner, "build_context", return_value={"brief": ""}), \
+                mock.patch.object(planner, "field_coverage", return_value={}), \
+                mock.patch.object(planner, "_ai_context", return_value=({"k": 1}, mock.Mock())), \
+                mock.patch.object(planner, "run_ai_plan", return_value=_ai_plan("hero", "second")), \
+                mock.patch.object(planner, "segment_pool", side_effect=lambda *a, **k: (1, [_cand("C1")])), \
+                mock.patch.object(frappe.db, "sql", side_effect=sql):
+            planner.run_plan_job(pid, "bd@ecentric.vn")
+        plan = self._plan(pid)
+        self.assertEqual(plan["assumptions"]["history_n"], 12)
+        self.assertEqual(plan["excluded"], {"blacklisted": 4, "in_campaign": 2})
+        self.assertEqual(len(sqls), 2)  # one UNION count per exclusion type, not per segment
+        bl, camp = sqls[0][0], sqls[1][0]
+        self.assertIn("UNION", bl)
+        self.assertIn("is_system_blacklisted", bl)
+        self.assertIn("tabKOC Campaign Member", camp)
+        self.assertIn("L5", sqls[0][1])  # condition values travel as parameters
+        self.assertNotIn("L5", bl)
+
+    def test_history_n_zero_without_calibration(self):
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        self.assertEqual(self._plan(pid)["assumptions"]["history_n"], 0)
+        self.assertEqual(self._plan(pid)["excluded"], {"blacklisted": 0, "in_campaign": 0})
+
+    def test_excluded_counts_failure_does_not_break_plan(self):
+        with mock.patch.object(frappe.db, "sql", side_effect=RuntimeError("boom")), \
+                mock.patch.object(frappe, "log_error", create=True):
+            out = planner.excluded_counts([{"hard": _ai_plan("x")["segments"][0]["hard"]}], {"campaign": "KCP-1"})
+        self.assertEqual(out, {"blacklisted": 0, "in_campaign": 0})
+
+    def test_trim_candidate_keeps_precision_for_client_ranking(self):
+        c = {"creator": "A", "fit": 83.123456, "f": {**_cand("A")["f"], "p_accept": 0.1234567, "p_post": 0.7654321,
+                                                     "data_quality": "exact"}}
+        out = planner._trim_candidate(c, True)
+        self.assertEqual(out["fit"], 83.1235)
+        self.assertEqual(out["p_accept"], 0.123457)
+        self.assertEqual(out["p_post"], 0.765432)
+
     # --- status
     def test_plan_status_returns_trimmed_candidates(self):
         pid = self._start(goal=15_000_000)["plan_id"]
@@ -864,7 +914,8 @@ class CalibrationWiringTests(unittest.TestCase):
         self.assertEqual(calib["accept"]["Hero"], 1.2)
         self.assertEqual(calib["accept"]["Seeding"], 1.0)
         _cfg, calib, _lm = planner.load_forecast_inputs({"primary_category": "Food"})
-        self.assertEqual(calib, {"gmv": 1.0, "post": 1.0, "accept": {"Hero": 1.0, "Conversion": 1.0, "Seeding": 1.0}})
+        self.assertEqual(calib, {"gmv": 1.0, "post": 1.0, "accept": {"Hero": 1.0, "Conversion": 1.0, "Seeding": 1.0}, "n": 0})
+        self.assertEqual(planner.load_forecast_inputs({"primary_category": "Beauty"})[1]["n"], 40)
 
     def test_planner_without_cache_is_neutral(self):
         _cfg, calib, _lm = planner.load_forecast_inputs({"primary_category": "Beauty"})

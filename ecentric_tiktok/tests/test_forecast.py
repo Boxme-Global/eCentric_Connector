@@ -339,7 +339,7 @@ class CalibrationTests(unittest.TestCase):
         out = cal.compute_calibration([], self.cfg)
         self.assertEqual(out, {"accept": {}, "post": {}, "gmv": {}, "n": {}})
         flat = cal.calib_for_category(out, "Beauty")
-        self.assertEqual(flat, {"accept": {"Hero": 1.0, "Conversion": 1.0, "Seeding": 1.0}, "post": 1.0, "gmv": 1.0})
+        self.assertEqual(flat, {"accept": {"Hero": 1.0, "Conversion": 1.0, "Seeding": 1.0}, "post": 1.0, "gmv": 1.0, "n": 0})
 
     def test_calibration_moves_toward_history(self):
         out = cal.compute_calibration(_mrows(20, 20), self.cfg)

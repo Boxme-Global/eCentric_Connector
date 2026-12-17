@@ -25,6 +25,7 @@ from .planner import (
     _finalize,
     _hash,
     build_list_segment,
+    excluded_counts,
     list_where,
     public_constraints,
     snapshot_config,
@@ -104,6 +105,7 @@ def _candidates(plan_id):
 
 def _commit(plan_id, plan, segments, cand_cache, env):
     _finalize(plan, segments, cand_cache, env["cfg"], env["campaign"], env["money"])
+    plan["excluded"] = excluded_counts(plan["segments"], env["target"])  # approximate: recomputed from current rules
     snapshot_config(plan, env["cfg"], env["calib"])  # re-forecast with today's constants: refresh the snapshot
     _cache_set("ec_plan:cand:" + plan_id, cand_cache, DAY)
     _save_plan(plan_id, plan)
@@ -117,7 +119,8 @@ def _result(plan, key, cand_cache, campaign):
     return {"segment": seg,
             "candidates": [_trim_candidate(c, money) for c in _capped(cand_cache.get(key, []), seg.get("take"), picked)],
             "segments": plan["segments"], "totals": plan.get("totals") or {}, "unmet": plan.get("unmet") or [],
-            "picks": picks, "constraints": public_constraints(plan, campaign)}
+            "picks": picks, "excluded": plan.get("excluded") or {"blacklisted": 0, "in_campaign": 0},
+            "constraints": public_constraints(plan, campaign)}
 
 
 def _validated(definition, coverage, soft):

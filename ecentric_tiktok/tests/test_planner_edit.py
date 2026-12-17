@@ -178,6 +178,14 @@ class PlanEditTests(unittest.TestCase):
             self._save({"s1": ["A"], "s2": ["D"]})
         self.assertNotIn("7654321", self.rows["SEG-1"]["ai_plan_json"])
 
+    def test_recount_refreshes_and_returns_excluded(self):
+        with mock.patch.object(planner, "segment_pool", return_value=(1, [_cand("A")])), \
+                mock.patch.object(planner_edit, "excluded_counts", return_value={"blacklisted": 3, "in_campaign": 1}) as ec:
+            out = planner_edit.recount_segment("SEG-1", "s1", COND, "bd@ecentric.vn")
+        ec.assert_called_once()
+        self.assertEqual(out["excluded"], {"blacklisted": 3, "in_campaign": 1})
+        self.assertEqual(self._plan()["excluded"], {"blacklisted": 3, "in_campaign": 1})
+
     def test_recount_requires_owner_or_manager(self):
         with self.assertRaises(frappe.PermissionError):
             planner_edit.recount_segment("SEG-1", "s1", COND, "someone@else.vn")

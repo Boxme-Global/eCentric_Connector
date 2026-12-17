@@ -724,13 +724,63 @@ def _finalize(plan, segments, cand_cache, cfg, campaign, forecast_available):
     plan["segments"] = segments
 
 
-def _assumptions(cfg, target):
+def _blacklist_sql(target):
+    parts, params = ["COALESCE(main.is_system_blacklisted, 0) = 1"], []
+    if target.get("tiktok_shop_id"):
+        parts.append("EXISTS (SELECT 1 FROM `tabKOC Blacklist` sbl WHERE sbl.scope = 'Shop' AND sbl.is_active = 1 "
+                     "AND sbl.tiktok_shop = %s AND (sbl.creator = main.name "
+                     "OR (sbl.handle_norm != '' AND sbl.handle_norm = main.handle_norm)))")
+        params.append(target["tiktok_shop_id"])
+    return "(" + " OR ".join(parts) + ")", params
+
+
+def _segment_scope(seg, target):
+    """(where, params) of a segment's own membership rule, ignoring blacklist/campaign exclusions."""
+    if seg.get("source") == "list":
+        return ("main.name IN (SELECT lm.entity_id FROM `tabKOC List Member` lm "
+                "WHERE lm.segment = %s AND lm.entity_type = 'KOC')", [seg["list_name"]])
+    where, params = compile_segment_where(seg.get("hard"), "KOC", shop_context=None,
+                                          blacklist_mode="include_system", alias="main")
+    return where, list(params)
+
+
+def _count_union(scopes, extra_sql, extra_params):
+    parts = ["SELECT main.name FROM `tabKOC Creator` AS `main` WHERE (%s) AND %s" % (w, extra_sql) for w, _p in scopes]
+    params = []
+    for _w, p in scopes:
+        params.extend(p + extra_params)
+    rows = frappe.db.sql("SELECT COUNT(*) FROM (" + " UNION ".join(parts) + ") u", params)
+    return int(rows[0][0]) if rows and rows[0] else 0
+
+
+def excluded_counts(segments, target):
+    """Creators matching any segment's rule but excluded: system/shop blacklisted, or already in the campaign.
+    De-duplicated per creator (UNION). Approximate by design: recomputed from the segments' current rules."""
+    out = {"blacklisted": 0, "in_campaign": 0}
+    try:
+        scopes = [_segment_scope(s, target) for s in segments if s.get("hard") or s.get("source") == "list"]
+        if not scopes:
+            return out
+        bl_sql, bl_params = _blacklist_sql(target)
+        out["blacklisted"] = _count_union(scopes, bl_sql, bl_params)
+        if target.get("campaign"):
+            out["in_campaign"] = _count_union(
+                scopes, "EXISTS (SELECT 1 FROM `tabKOC Campaign Member` cm WHERE cm.campaign = %s "
+                        "AND cm.creator = main.name)", [target["campaign"]])
+    except Exception as exc:  # never fail a plan over an informational count
+        frappe.log_error(title="AI KOC plan: exclusion count failed", message="error_type=%s" % type(exc).__name__)
+        return {"blacklisted": 0, "in_campaign": 0}
+    return out
+
+
+def _assumptions(cfg, target, calib=None):
     keys = ("kalo_window_days", "safety_margin", "accept_hero", "accept_conversion", "accept_seeding",
             "post_rate", "return_rate", "commission", "sample_cost", "contact_factor")
     out = {k: cfg.get(k) for k in keys}
     out["level_fees"] = dict(cfg.get("level_fees") or {})
     out["related_categories"] = list(cfg.get("related_categories") or [])
     out["days"] = target["days"]
+    out["history_n"] = int((calib or {}).get("n") or 0)
     return out
 
 
@@ -798,7 +848,8 @@ def _run(plan_id, user, mode, plan, campaign, state):
     plan["notes"] = ((plan.get("notes") or []) if mode == "more" else []) + notes
     plan["forecast_available"] = forecast_available
     plan["currency"] = currency or "VND"
-    plan["assumptions"] = _assumptions(cfg, target)
+    plan["assumptions"] = _assumptions(cfg, target, calib)
+    plan["excluded"] = excluded_counts(plan["segments"], target)
     snapshot_config(plan, cfg, calib)
     plan["status"], plan["stage"], plan["error"] = "done", "forecast", ""
     plan.pop("more_error", None)
@@ -849,8 +900,8 @@ _MONEY_KEYS = ("gmv_lo", "gmv_mid", "gmv_hi", "cost", "fee_cost", "exp_gmv", "co
 
 def _trim_candidate(c, money):
     f = c["f"]
-    out = {"creator": c["creator"], "fit": round(c["fit"], 1), "p_accept": round(f["p_accept"], 3),
-           "p_post": round(f["p_post"], 3), "data_quality": f["data_quality"], "signals": c.get("signals", ""),
+    out = {"creator": c["creator"], "fit": round(c["fit"], 4), "p_accept": round(f["p_accept"], 6),
+           "p_post": round(f["p_post"], 6), "data_quality": f["data_quality"], "signals": c.get("signals", ""),
            "nickname": c.get("nickname", ""), "level": c.get("level", ""), "same_cat_rank": c.get("same_cat_rank", 0)}
     if money:
         for k in _MONEY_KEYS:

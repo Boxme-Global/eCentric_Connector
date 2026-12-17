@@ -39,9 +39,11 @@ from .planner import (
     load_forecast_inputs,
     score_creators,
 )
-from .planner_ai import TEMPLATE_TAKES, cap_hard_groups
+from .planner_ai import TEMPLATE_TAKES, _drop_home_province, cap_hard_groups, redirect_sparse_fields
 
 LOCK_TIMEOUT = 15
+SAVE_LOCK_TIMEOUT = 120  # save inserts hundreds of rows; must outlive the work
+LOCK_RELEASE_ERRORS = ("LockNotOwnedError", "LockError")
 LOCK_WAIT = 5
 DETAIL_TTL = 600
 ADDED_WHY = "Added from an existing audience."
@@ -58,8 +60,8 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 # ---------------------------------------------------------------- helpers
 
-def _plan_lock(plan_id):
-    return frappe.cache().lock("ec_plan:edit:%s" % plan_id, timeout=LOCK_TIMEOUT, blocking_timeout=LOCK_WAIT)
+def _plan_lock(plan_id, timeout=LOCK_TIMEOUT):
+    return frappe.cache().lock("ec_plan:edit:%s" % plan_id, timeout=timeout, blocking_timeout=LOCK_WAIT)
 
 
 def _open_plan(plan_id, user):
@@ -118,11 +120,20 @@ def _result(plan, key, cand_cache):
 
 
 def _validated(definition, coverage, soft):
+    """Validate, strip sparse fields like the AI path does, cap to 2 hard groups. Returns (hard, soft, notes)."""
+    notes = []
+    if isinstance(definition, dict):
+        definition = redirect_sparse_fields(definition)
+        before = json.dumps(definition.get("groups"), sort_keys=True, default=str)
+        definition = _drop_home_province(definition)
+        if "home_province" in before and before != json.dumps(definition.get("groups"), sort_keys=True, default=str):
+            notes.append("Dropped home_province condition (no data coverage).")
     try:
         hard = validate_segment_definition(definition, "KOC")
     except SegmentDefinitionError as exc:
         frappe.throw(str(exc))
-    return cap_hard_groups(hard, soft, coverage)
+    hard, soft, cap_notes = cap_hard_groups(hard, soft, coverage)
+    return hard, list(dict.fromkeys(soft)), notes + cap_notes
 
 
 def _slug_key(prefix, text, taken):
@@ -211,9 +222,9 @@ def segment_detail(plan_id, seg_key, user):
     seg = _find(plan, seg_key)
     campaign = frappe.get_doc("KOC Campaign", plan["campaign"])
     target = campaign_target(campaign)
-    if seg.get("source_list"):
-        where, params = list_where(seg["source_list"], target)
-        ident = ["list", seg["source_list"]]
+    if seg.get("source") == "list":
+        where, params = list_where(seg["list_name"], target)
+        ident = ["list", seg["list_name"]]
     else:
         where, params = _pool_where(seg["hard"], target)
         ident = ["def", seg["hard"]]
@@ -265,6 +276,7 @@ def _validated_selection(selections, cand_cache, plan):
 
 
 def _apply_selection(plan, ordered, cand_cache, cfg, money):
+    """Per-segment figures are rounded to millions first and the totals are sums of those parts (as allocate does)."""
     by_key = {}
     for key, cid in ordered:
         by_key.setdefault(key, []).append(cid)
@@ -279,21 +291,22 @@ def _apply_selection(plan, ordered, cand_cache, cfg, money):
             continue
         f_by = {c["creator"]: c["f"] for c in cand_cache.get(s["key"], [])}
         lo, mid, hi = _seg_range(cand_cache.get(s["key"], []), ids)
-        cost = sum(f_by[i]["cost"] for i in ids if i in f_by)
-        comm = sum(f_by[i]["commission"] for i in ids if i in f_by)
-        s.update({"gmv": [to_tr(lo), to_tr(mid), to_tr(hi)], "nmv_tr": to_tr(mid * (1 - ret)), "cost": to_tr(cost)})
-        for k, v in (("gmv", mid), ("nmv", mid * (1 - ret)), ("lo", lo), ("hi", hi), ("cost", cost), ("comm", comm)):
+        parts = {"gmv": to_tr(mid), "nmv": to_tr(mid * (1 - ret)), "lo": to_tr(lo), "hi": to_tr(hi),
+                 "cost": to_tr(sum(f_by[i]["cost"] for i in ids if i in f_by)),
+                 "comm": to_tr(sum(f_by[i]["commission"] for i in ids if i in f_by))}
+        s.update({"gmv": [parts["lo"], parts["gmv"], parts["hi"]], "nmv_tr": parts["nmv"], "cost": parts["cost"]})
+        for k, v in parts.items():
             tot[k] += v
     if not money:
         plan["totals"], plan["unmet"] = {"koc": len(ordered)}, []
         return
     goal = plan["goal"]
-    figure = tot["nmv"] if goal["type"] == "NMV" else tot["gmv"]
-    plan["totals"] = {"koc": len(ordered), "gmv_tr": to_tr(tot["gmv"]), "nmv_tr": to_tr(tot["nmv"]),
-                      "gmv_lo_tr": to_tr(tot["lo"]), "gmv_hi_tr": to_tr(tot["hi"]), "cost_tr": to_tr(tot["cost"]),
-                      "commission_tr": to_tr(tot["comm"]),
-                      "pct": int(figure / float(goal["value"]) * 100 + 0.5) if goal["value"] else 0}
-    plan["unmet"] = [] if figure >= float(goal["value"]) else ["goal"]
+    figure_tr = tot["nmv"] if goal["type"] == "NMV" else tot["gmv"]
+    goal_tr = to_tr(float(goal["value"]))
+    plan["totals"] = {"koc": len(ordered), "gmv_tr": tot["gmv"], "nmv_tr": tot["nmv"], "gmv_lo_tr": tot["lo"],
+                      "gmv_hi_tr": tot["hi"], "cost_tr": tot["cost"], "commission_tr": tot["comm"],
+                      "pct": int(figure_tr / float(goal_tr) * 100 + 0.5) if goal_tr else 0}
+    plan["unmet"] = [] if figure_tr >= goal_tr else ["goal"]
 
 
 def _handles(ids):
@@ -305,11 +318,10 @@ def _handles(ids):
     return out
 
 
-def _insert_members(plan_id, ordered, cand_cache, plan, user, money):
+def _insert_members(plan_id, ordered, cands, plan, user, money):
     now = str(frappe.utils.now())[:19]
     roles = {s["key"]: s.get("role") for s in plan["segments"]}
     why = {s["key"]: s.get("why") or "" for s in plan["segments"]}
-    cands = {key: {c["creator"]: c for c in cand_cache[key]} for key in cand_cache}
     handles = _handles([cid for _k, cid in ordered])
     values = []
     for key, cid in ordered:
@@ -325,7 +337,7 @@ def _insert_members(plan_id, ordered, cand_cache, plan, user, money):
                               ignore_duplicates=True)
 
 
-def _add_campaign_members(campaign, ordered, cand_cache):
+def _add_campaign_members(campaign, ordered, cands):
     ids = [cid for _k, cid in ordered]
     existing = set()
     for i in range(0, len(ids), 500):
@@ -336,7 +348,7 @@ def _add_campaign_members(campaign, ordered, cand_cache):
     for key, cid in ordered:
         if cid in existing:
             continue
-        c = [x for x in cand_cache[key] if x["creator"] == cid][0]
+        c = cands[key][cid]
         frappe.get_doc({"doctype": "KOC Campaign Member", "campaign": campaign, "creator": cid,
                         "stage": "Shortlisted", "ai_match_score": c["fit"],
                         "ai_match_reason": (c.get("signals") or "")[:140]}).insert()
@@ -344,39 +356,57 @@ def _add_campaign_members(campaign, ordered, cand_cache):
     return added
 
 
+def _release_failed_after_success(exc):
+    return type(exc).__name__ in LOCK_RELEASE_ERRORS
+
+
 def save_plan(plan_id, list_name, selections, add_to_campaign, user):
-    list_name = (list_name or "").strip()
-    with _plan_lock(plan_id):
-        row, plan = _open_plan(plan_id, user)
-        if row.get("status") == "Ready" and plan.get("saved"):
-            return plan["saved"]
-        if row.get("status") != "Draft" or plan.get("status") != "done" or not plan.get("segments"):
-            frappe.throw("The plan is not ready to save.")
-        if not list_name:
-            frappe.throw("Enter a name for the list.")
-        cand_cache = _candidates(plan_id)
-        ordered = _validated_selection(selections, cand_cache, plan)
-        env = _env(plan)
-        used = (plan.get("fc_config") or {}).get("config") or env["cfg"]  # build-time constants, not today's
-        _apply_selection(plan, ordered, cand_cache, used, env["money"])
-        _insert_members(plan_id, ordered, cand_cache, plan, user, env["money"])
-        added = _add_campaign_members(plan["campaign"], ordered, cand_cache) if int(add_to_campaign or 0) else 0
-        result = {"list": plan_id, "members": len(ordered), "campaign_added": added}
-        fits = [cand["fit"] for key, cid in ordered for cand in cand_cache[key] if cand["creator"] == cid]
-        goal = plan["goal"]
-        note = (plan.get("note") or "").strip()
-        brief = "Goal: %s %s VND." % (goal["type"], "{:,}".format(int(float(goal["value"]))))
-        for k in TRANSIENT_KEYS:
-            plan.pop(k, None)
-        plan.update({"saved": result, "saved_at": str(frappe.utils.now())[:19]})
-        if "fc_config" not in plan:  # legacy plan built before snapshots existed
-            snapshot_config(plan, env["cfg"], env["calib"])
-        frappe.db.set_value("KOC Segment", plan_id, {
-            "status": "Ready", "segment_name": list_name[:140],
-            "ai_prompt_brief": (brief + (" Note: " + note if note else "")),
-            "ai_strategy_summary": "\n".join(plan.get("approach") or []),
-            "cached_count": len(ordered), "creator_count": len(ordered),
-            "avg_fit_score": round(sum(fits) / len(fits), 1) if fits else 0,
-            "ai_plan_json": json.dumps(plan, default=str, separators=(",", ":"))})
-        frappe.db.commit()
-        return result
+    done = {}
+    try:
+        with _plan_lock(plan_id, SAVE_LOCK_TIMEOUT):
+            done["result"] = _save_locked(plan_id, (list_name or "").strip(), selections, add_to_campaign, user)
+    except Exception as exc:
+        # The save committed but the lock had expired on release: the user's save succeeded, do not show an error.
+        if "result" in done and _release_failed_after_success(exc):
+            frappe.log_error(title="AI KOC plan save: lock expired before release",
+                             message="plan=%s error_type=%s" % (plan_id, type(exc).__name__))
+            return done["result"]
+        raise
+    return done["result"]
+
+
+def _save_locked(plan_id, list_name, selections, add_to_campaign, user):
+    row, plan = _open_plan(plan_id, user)
+    if row.get("status") == "Ready" and plan.get("saved"):
+        return plan["saved"]
+    if row.get("status") != "Draft" or plan.get("status") != "done" or not plan.get("segments"):
+        frappe.throw("The plan is not ready to save.")
+    if not list_name:
+        frappe.throw("Enter a name for the list.")
+    cand_cache = _candidates(plan_id)
+    ordered = _validated_selection(selections, cand_cache, plan)
+    cands = {key: {c["creator"]: c for c in rows} for key, rows in cand_cache.items()}
+    env = _env(plan)
+    used = (plan.get("fc_config") or {}).get("config") or env["cfg"]  # build-time constants, not today's
+    _apply_selection(plan, ordered, cand_cache, used, env["money"])
+    _insert_members(plan_id, ordered, cands, plan, user, env["money"])
+    added = _add_campaign_members(plan["campaign"], ordered, cands) if int(add_to_campaign or 0) else 0
+    result = {"list": plan_id, "members": len(ordered), "campaign_added": added}
+    fits = [cands[key][cid]["fit"] for key, cid in ordered]
+    goal = plan["goal"]
+    note = (plan.get("note") or "").strip()
+    brief = "Goal: %s %s VND." % (goal["type"], "{:,}".format(int(float(goal["value"]))))
+    for k in TRANSIENT_KEYS:
+        plan.pop(k, None)
+    plan.update({"saved": result, "saved_at": str(frappe.utils.now())[:19]})
+    if "fc_config" not in plan:  # legacy plan built before snapshots existed
+        snapshot_config(plan, env["cfg"], env["calib"])
+    frappe.db.set_value("KOC Segment", plan_id, {
+        "status": "Ready", "segment_name": list_name[:140],
+        "ai_prompt_brief": (brief + (" Note: " + note if note else "")),
+        "ai_strategy_summary": "\n".join(plan.get("approach") or []),
+        "cached_count": len(ordered), "creator_count": len(ordered),
+        "avg_fit_score": round(sum(fits) / len(fits), 1) if fits else 0,
+        "ai_plan_json": json.dumps(plan, default=str, separators=(",", ":"))})
+    frappe.db.commit()
+    return result

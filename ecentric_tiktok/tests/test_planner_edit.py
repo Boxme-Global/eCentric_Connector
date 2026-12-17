@@ -217,6 +217,44 @@ class PlanEditTests(unittest.TestCase):
         self.assertEqual(out["match"], 200)
         self.assertIn("50%", out["coverage_note"])
 
+    def test_segment_detail_list_segment_restricts_to_list_members(self):
+        plan = self._plan()
+        plan["segments"].append(_seg("list_vip", source="list", list_name="KSEG-LIST", hard={}))
+        self.rows["SEG-1"]["ai_plan_json"] = json.dumps(plan)
+        with mock.patch.object(frappe.db, "sql", return_value=[{"n": 2}]) as sql:
+            planner_edit.segment_detail("SEG-1", "list_vip", "bd@ecentric.vn")
+        query, params = sql.call_args[0][0], sql.call_args[0][1]
+        self.assertIn("tabKOC List Member", query)
+        self.assertIn("KSEG-LIST", params)
+
+    def test_recount_drops_home_province_and_notes_it(self):
+        d = {"schema": "v2", "entity_type": "KOC", "groups": [
+            {"conditions": [{"field": "home_province", "op": "=", "value": "HN"}]},
+            {"conditions": [{"field": "creator_level", "op": "=", "value": "L6"}]}]}
+        with mock.patch.object(planner, "segment_pool", return_value=(1, [_cand("A")])):
+            out = planner_edit.recount_segment("SEG-1", "s1", d, "bd@ecentric.vn")
+        fields = [c["field"] for g in out["segment"]["hard"]["groups"] for c in g["conditions"]]
+        self.assertNotIn("home_province", fields)
+        self.assertTrue(any("home_province" in n for n in out["segment"]["notes"]))
+
+    def test_recount_redirects_sparse_fields(self):
+        d = {"schema": "v2", "entity_type": "KOC", "groups": [
+            {"conditions": [{"field": "quality_tier", "op": "=", "value": "S"}]}]}
+        with mock.patch.object(planner, "segment_pool", return_value=(1, [_cand("A")])):
+            out = planner_edit.recount_segment("SEG-1", "s1", d, "bd@ecentric.vn")
+        fields = [c["field"] for g in out["segment"]["hard"]["groups"] for c in g["conditions"]]
+        self.assertEqual(fields, ["segment"])
+
+    def test_repeated_recount_does_not_duplicate_soft(self):
+        d = {"schema": "v2", "entity_type": "KOC", "groups": [
+            {"conditions": [{"field": "creator_level", "op": "in", "value": ["L6", "L7"]}]},
+            {"conditions": [{"field": "sample_fulfillment_rate", "op": ">=", "value": 80}]},
+            {"conditions": [{"field": "priority_score", "op": ">=", "value": 60}]}]}
+        with mock.patch.object(planner, "segment_pool", return_value=(1, [_cand("A")])):
+            planner_edit.recount_segment("SEG-1", "s1", d, "bd@ecentric.vn")
+            out = planner_edit.recount_segment("SEG-1", "s1", d, "bd@ecentric.vn")
+        self.assertEqual(len(out["segment"]["soft"]), 1)
+
     # ---------------------------------------------------------------- save
     def _save(self, selections=None, add_to_campaign=0, name="Launch list"):
         if selections is None:
@@ -305,10 +343,85 @@ class PlanEditTests(unittest.TestCase):
         self.assertTrue(a["ai_match_reason"])
 
     def test_save_plan_dedupes_creator_selected_twice(self):
-        out = self._save({"s1": ["A"], "s2": ["D"]})
-        self.assertEqual(out["members"], 2)
-        out2 = planner_edit.save_plan("SEG-1", "x", {"s1": ["A"]}, 0, "bd@ecentric.vn")
-        self.assertEqual(out2["members"], 2)
+        # "A" is selected in BOTH segments (it is a candidate of both) -> one member row, kept in the first segment
+        self.cands["s2"].append(_cand("A", 70, 2_000_000))
+        frappe.cache().set_value("ec_plan:cand:SEG-1", self.cands, 86400)
+        out = self._save({"s1": ["A", "B"], "s2": ["A", "D"]})
+        self.assertEqual(out["members"], 3)
+        kw = self.bulk.call_args[1]
+        ids = [v[kw["fields"].index("entity_id")] for v in kw["values"]]
+        self.assertEqual(sorted(ids), ["A", "B", "D"])
+        a = [dict(zip(kw["fields"], v)) for v in kw["values"] if v[kw["fields"].index("entity_id")] == "A"][0]
+        self.assertEqual(a["micro_segment"], "s1")
+
+    def test_save_totals_are_sums_of_rounded_parts(self):
+        # each pick: gmv_mid 1.6M -> exp_gmv 0.4M (p .25) ... use values that round unevenly per segment
+        self.cands = {"s1": [_cand("A", 90, 2_600_000), _cand("B", 85, 2_600_000)],
+                      "s2": [_cand("D", 70, 2_600_000)]}
+        frappe.cache().set_value("ec_plan:cand:SEG-1", self.cands, 86400)
+        self._save()
+        plan = self._plan()
+        segs = plan["segments"]
+        self.assertEqual(plan["totals"]["gmv_tr"], sum(s["gmv"][1] for s in segs))
+        self.assertEqual(plan["totals"]["cost_tr"], sum(s["cost"] for s in segs))
+        self.assertEqual(plan["totals"]["nmv_tr"], sum(s["nmv_tr"] for s in segs))
+        self.assertEqual(plan["totals"]["gmv_lo_tr"], sum(s["gmv"][0] for s in segs))
+        self.assertEqual(plan["totals"]["gmv_hi_tr"], sum(s["gmv"][2] for s in segs))
+        # raw: s1 mid = 2 * 0.65M = 1.3M -> 1 ; s2 = 0.65M -> 1 ; raw total 1.95M -> 2, parts sum 2 ; use pct
+        self.assertEqual(plan["totals"]["pct"], int(plan["totals"]["gmv_tr"] / 1000.0 * 100 + 0.5))
+
+    def test_save_totals_rounding_matches_parts_not_raw_sum(self):
+        # three segments each 0.6M raw (rounds to 1) -> parts sum 3, raw total 1.8M would round to 2
+        plan = self._plan()
+        plan["segments"] = [_seg("s1", take=1), _seg("s2", take=1), _seg("s3", take=1)]
+        self.rows["SEG-1"]["ai_plan_json"] = json.dumps(plan)
+        self.cands = {k: [_cand(c, 80, 2_400_000)] for k, c in (("s1", "A"), ("s2", "B"), ("s3", "C"))}
+        frappe.cache().set_value("ec_plan:cand:SEG-1", self.cands, 86400)
+        self._save({"s1": ["A"], "s2": ["B"], "s3": ["C"]})
+        t = self._plan()["totals"]
+        self.assertEqual([s["gmv"][1] for s in self._plan()["segments"]], [1, 1, 1])
+        self.assertEqual(t["gmv_tr"], 3)
+
+    def test_save_uses_long_lock_and_tolerates_release_error_after_success(self):
+        class LockNotOwnedError(Exception):
+            pass
+
+        class _Lock:
+            def __enter__(self_):
+                return self_
+
+            def __exit__(self_, *a):
+                raise LockNotOwnedError("expired")
+
+        calls = []
+
+        def lock(key, **kw):
+            calls.append(kw)
+            return _Lock()
+
+        with mock.patch.object(frappe.cache(), "lock", side_effect=lock, create=True), \
+                mock.patch.object(frappe, "log_error", create=True) as log:
+            out = self._save()
+        self.assertEqual(out["members"], 3)
+        self.assertEqual(calls[0]["timeout"], planner_edit.SAVE_LOCK_TIMEOUT)
+        self.assertGreaterEqual(planner_edit.SAVE_LOCK_TIMEOUT, 120)
+        log.assert_called_once()
+        self.assertEqual(self.rows["SEG-1"]["status"], "Ready")
+
+    def test_save_release_error_without_success_still_raises(self):
+        class LockNotOwnedError(Exception):
+            pass
+
+        class _Lock:
+            def __enter__(self_):
+                return self_
+
+            def __exit__(self_, *a):
+                raise LockNotOwnedError("expired")
+
+        with mock.patch.object(frappe.cache(), "lock", side_effect=lambda *a, **k: _Lock(), create=True):
+            with self.assertRaises(Exception):
+                self._save({"s1": ["HACKED"]})
 
     # ---------------------------------------------------------------- api
     def test_api_endpoints_are_post_except_detail(self):

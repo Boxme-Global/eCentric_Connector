@@ -571,6 +571,36 @@ class PlanOrchestrationTests(unittest.TestCase):
         cached = frappe.cache().store["ec_plan:cand:" + pid]
         self.assertEqual(set(cached), {"hero", "hero_2"})
 
+    def test_run_plan_job_stores_build_time_config_snapshot(self):
+        pid = self._start(goal=15_000_000)["plan_id"]
+        with mock.patch.object(planner, "_settings_dict", return_value={"forecast_config_version": 7}):
+            self._run_job(pid)
+        plan = self._plan(pid)
+        self.assertEqual(plan["fc_config_version"], 7)
+        self.assertEqual(plan["fc_config"]["config"]["safety_margin"], planner.DEFAULT_CONFIG["safety_margin"])
+        self.assertIn("calib", plan["fc_config"])
+        json.dumps(plan)
+
+    def test_more_job_rebuilds_expired_list_segment_from_list_members(self):
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        plan = self._plan(pid)
+        plan["segments"].append({"key": "list_vip", "name": "VIP", "role": "Conversion", "intent": "", "why": "w",
+                                 "signals": [], "soft": [], "from_template": False, "hard": {}, "notes": [],
+                                 "match": 2, "take": 2, "enabled": True, "source": "list", "list_name": "KSEG-L"})
+        self.rows[pid]["ai_plan_json"] = json.dumps(plan)
+        frappe.cache().store["ec_plan:cand:" + pid].pop("list_vip", None)  # expired for this segment only
+        members = [_cand("M1", 4_000_000.0), _cand("M2")]
+        with mock.patch.object(planner, "list_pool", return_value=(2, members)) as lp:
+            self._run_job(pid, ai=_ai_plan("fresh"), mode="more",
+                          pool=lambda *a, **k: (1, [_cand("N1")]))
+        lp.assert_called_once()
+        self.assertEqual(lp.call_args[0][0], "KSEG-L")
+        seg = [s for s in self._plan(pid)["segments"] if s["key"] == "list_vip"][0]
+        self.assertEqual((seg["match"], seg["enabled"]), (2, True))
+        cached = frappe.cache().store["ec_plan:cand:" + pid]
+        self.assertEqual({c["creator"] for c in cached["list_vip"]}, {"M1", "M2"})
+
     # --- status
     def test_plan_status_returns_trimmed_candidates(self):
         pid = self._start(goal=15_000_000)["plan_id"]

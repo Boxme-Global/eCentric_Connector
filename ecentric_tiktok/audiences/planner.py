@@ -439,6 +439,50 @@ def score_creators(creators, target, cfg, role, calib, level_median, parsed_soft
     return out
 
 
+def list_where(list_name, target):
+    where, params = compile_segment_where(None, "KOC", shop_context=target.get("tiktok_shop_id") or None,
+                                          blacklist_mode="exclude", alias="main")
+    extra, extra_params = exclusion_clauses(target)
+    member = ("main.name IN (SELECT lm.entity_id FROM `tabKOC List Member` lm "
+              "WHERE lm.segment = %s AND lm.entity_type = 'KOC')")
+    return " AND ".join([where, member] + extra), list(params) + [list_name] + extra_params
+
+
+def list_pool(list_name, target, cfg, role, calib, level_median):
+    """Eligible members of a static list (not blacklisted/in the campaign/in cooldown), scored and forecast."""
+    where, params = list_where(list_name, target)
+    rows = frappe.db.sql("SELECT COUNT(*) FROM `tabKOC Creator` AS `main` WHERE " + where, params)
+    count = int(rows[0][0]) if rows and rows[0] else 0
+    if count <= 0:
+        return 0, []
+    sql = ("SELECT " + ", ".join("main.`%s`" % c for c in CANDIDATE_COLS) + " FROM `tabKOC Creator` AS `main` WHERE "
+           + where + " ORDER BY main.priority_score DESC, main.effective_gmv DESC LIMIT %s")
+    creators = frappe.db.sql(sql, params + [MAX_CACHED_PER_SEGMENT], as_dict=True) or []
+    return count, score_creators(creators, target, cfg, role, calib, level_median)
+
+
+def jsonable_cfg(cfg):
+    out = {}
+    for k, v in cfg.items():
+        if isinstance(v, dict):
+            v = {("|".join(map(str, kk)) if isinstance(kk, tuple) else kk): vv for kk, vv in v.items()}
+        out[k] = v
+    return out
+
+
+def snapshot_config(plan, cfg, calib):
+    """Store the constants this plan was (re)forecast with, so reports can compare forecast vs actual later."""
+    settings = _settings_dict()
+    plan["fc_config"] = {"config": jsonable_cfg(cfg), "calib": calib}
+    plan["fc_config_version"] = settings.get("forecast_config_version") or settings.get("fc_config_version") or 0
+
+
+def build_list_segment(seg, target, cfg, calib, level_median):
+    """(match count, candidates) for a list-derived segment; used by add_audience and cache-expiry rebuilds."""
+    count, cands = list_pool(seg["list_name"], target, cfg, seg.get("role") or "Conversion", calib, level_median)
+    return count, cands[:MAX_CACHED_PER_SEGMENT]
+
+
 def self_repair_zero(defn, coverage, count_fn):
     """Drop the lowest-coverage hard group one at a time until the pool is non-empty or one group is left."""
     defn = copy.deepcopy(defn)
@@ -719,8 +763,12 @@ def _run(plan_id, user, mode, plan, campaign, state):
     segments = []
     for s in existing:
         if s["key"] not in cand_cache:  # cache expired: rebuild this segment's pool
-            item, cands = _build_segment({**s, "suggested_take": s.get("take")}, target, cfg, calib, level_median, coverage)
-            s = {**s, "match": item["match"], "enabled": item["enabled"]}
+            if s.get("source") == "list":
+                count, cands = build_list_segment(s, target, cfg, calib, level_median)
+                s = {**s, "match": count, "enabled": count > 0 and bool(cands)}
+            else:
+                item, cands = _build_segment({**s, "suggested_take": s.get("take")}, target, cfg, calib, level_median, coverage)
+                s = {**s, "match": item["match"], "enabled": item["enabled"]}
             cand_cache[s["key"]] = cands
         segments.append(s)
     taken = {s["key"] for s in segments}
@@ -751,6 +799,7 @@ def _run(plan_id, user, mode, plan, campaign, state):
     plan["forecast_available"] = forecast_available
     plan["currency"] = currency or "VND"
     plan["assumptions"] = _assumptions(cfg, target)
+    snapshot_config(plan, cfg, calib)
     plan["status"], plan["stage"], plan["error"] = "done", "forecast", ""
     plan.pop("more_error", None)
     _cache_set("ec_plan:cand:" + plan_id, cand_cache, DAY)

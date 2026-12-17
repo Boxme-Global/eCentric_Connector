@@ -13,7 +13,6 @@ import frappe
 from .compiler import SegmentDefinitionError, compile_segment_where, validate_segment_definition
 from .forecast import to_tr
 from .planner import (
-    CANDIDATE_COLS,
     DAY,
     MAX_CACHED_PER_SEGMENT,
     MAX_PLAN_SEGMENTS,
@@ -25,16 +24,17 @@ from .planner import (
     _capped,
     _finalize,
     _hash,
+    build_list_segment,
+    list_where,
+    snapshot_config,
     _load_row,
     _loads,
     _pool_where,
     _save_plan,
     _seg_range,
-    _settings_dict,
     _trim_candidate,
     _unique_key,
     campaign_target,
-    exclusion_clauses,
     field_coverage,
     load_forecast_inputs,
     score_creators,
@@ -101,6 +101,7 @@ def _candidates(plan_id):
 
 def _commit(plan_id, plan, segments, cand_cache, env):
     _finalize(plan, segments, cand_cache, env["cfg"], env["campaign"], env["money"])
+    snapshot_config(plan, env["cfg"], env["calib"])  # re-forecast with today's constants: refresh the snapshot
     _cache_set("ec_plan:cand:" + plan_id, cand_cache, DAY)
     _save_plan(plan_id, plan)
 
@@ -135,8 +136,8 @@ def recount_segment(plan_id, seg_key, definition, user):
     with _plan_lock(plan_id):
         plan = _open_editable(plan_id, user)
         old = _find(plan, seg_key)
-        if old.get("source_list"):
-            frappe.throw("A list segment has no conditions to edit.")
+        if old.get("source") == "list":
+            frappe.throw("This segment comes from a saved list and has no conditions to edit.")
         hard, soft, notes = _validated(definition, field_coverage(), old.get("soft"))
         cand_cache = _candidates(plan_id)
         env = _env(plan)
@@ -151,28 +152,6 @@ def recount_segment(plan_id, seg_key, definition, user):
 
 # ---------------------------------------------------------------- add audience
 
-def _list_where(list_name, target):
-    where, params = compile_segment_where(None, "KOC", shop_context=target.get("tiktok_shop_id") or None,
-                                          blacklist_mode="exclude", alias="main")
-    extra, extra_params = exclusion_clauses(target)
-    member = ("main.name IN (SELECT lm.entity_id FROM `tabKOC List Member` lm "
-              "WHERE lm.segment = %s AND lm.entity_type = 'KOC')")
-    return " AND ".join([where, member] + extra), list(params) + [list_name] + extra_params
-
-
-def list_pool(list_name, target, cfg, role, calib, level_median):
-    """Eligible members of a static list (not blacklisted/in the campaign/in cooldown), scored and forecast."""
-    where, params = _list_where(list_name, target)
-    rows = frappe.db.sql("SELECT COUNT(*) FROM `tabKOC Creator` AS `main` WHERE " + where, params)
-    count = int(rows[0][0]) if rows and rows[0] else 0
-    if count <= 0:
-        return 0, []
-    sql = ("SELECT " + ", ".join("main.`%s`" % c for c in CANDIDATE_COLS) + " FROM `tabKOC Creator` AS `main` WHERE "
-           + where + " ORDER BY main.priority_score DESC, main.effective_gmv DESC LIMIT %s")
-    creators = frappe.db.sql(sql, params + [MAX_CACHED_PER_SEGMENT], as_dict=True) or []
-    return count, score_creators(creators, target, cfg, role, calib, level_median)
-
-
 def add_audience(plan_id, segment_name, user):
     with _plan_lock(plan_id):
         plan = _open_editable(plan_id, user)
@@ -186,7 +165,7 @@ def add_audience(plan_id, segment_name, user):
         if (src.get("entity_type") or "KOC") != "KOC":
             frappe.throw("Only KOC audiences can be added.")
         segments = plan["segments"]
-        if any(segment_name in (s.get("source_list"), s.get("source_segment")) for s in segments):
+        if any(segment_name in (s.get("list_name"), s.get("source_segment")) for s in segments):
             frappe.throw("This audience is already in the plan.")
         if len(segments) >= MAX_PLAN_SEGMENTS:
             frappe.throw("The plan already has the maximum number of segments.")
@@ -198,10 +177,11 @@ def add_audience(plan_id, segment_name, user):
                 "from_template": False, "soft": []}
         if src.get("audience_mode") == "List":
             key = _slug_key("list_", name, taken)
-            count, cands = list_pool(segment_name, env["target"], env["cfg"], "Conversion", env["calib"], env["lm"])
+            item = {**base, "key": key, "hard": {}, "source": "list", "list_name": segment_name}
+            count, cands = build_list_segment(item, env["target"], env["cfg"], env["calib"], env["lm"])
             notes = [] if count else ["No eligible KOC in this list."]
-            item = {**base, "key": key, "hard": {}, "source_list": segment_name, "notes": notes, "match": count,
-                    "take": min(count, MAX_CACHED_PER_SEGMENT), "enabled": count > 0 and bool(cands)}
+            item.update({"notes": notes, "match": count, "take": min(count, MAX_CACHED_PER_SEGMENT),
+                         "enabled": count > 0 and bool(cands)})
         else:
             try:
                 definition = json.loads(src.get("definition_json") or "{}")
@@ -232,7 +212,7 @@ def segment_detail(plan_id, seg_key, user):
     campaign = frappe.get_doc("KOC Campaign", plan["campaign"])
     target = campaign_target(campaign)
     if seg.get("source_list"):
-        where, params = _list_where(seg["source_list"], target)
+        where, params = list_where(seg["source_list"], target)
         ident = ["list", seg["source_list"]]
     else:
         where, params = _pool_where(seg["hard"], target)
@@ -261,15 +241,6 @@ def segment_detail(plan_id, seg_key, user):
 
 
 # ---------------------------------------------------------------- save
-
-def _jsonable_cfg(cfg):
-    out = {}
-    for k, v in cfg.items():
-        if isinstance(v, dict):
-            v = {("|".join(map(str, kk)) if isinstance(kk, tuple) else kk): vv for kk, vv in v.items()}
-        out[k] = v
-    return out
-
 
 def _validated_selection(selections, cand_cache, plan):
     if not isinstance(selections, dict):
@@ -386,7 +357,8 @@ def save_plan(plan_id, list_name, selections, add_to_campaign, user):
         cand_cache = _candidates(plan_id)
         ordered = _validated_selection(selections, cand_cache, plan)
         env = _env(plan)
-        _apply_selection(plan, ordered, cand_cache, env["cfg"], env["money"])
+        used = (plan.get("fc_config") or {}).get("config") or env["cfg"]  # build-time constants, not today's
+        _apply_selection(plan, ordered, cand_cache, used, env["money"])
         _insert_members(plan_id, ordered, cand_cache, plan, user, env["money"])
         added = _add_campaign_members(plan["campaign"], ordered, cand_cache) if int(add_to_campaign or 0) else 0
         result = {"list": plan_id, "members": len(ordered), "campaign_added": added}
@@ -396,11 +368,9 @@ def save_plan(plan_id, list_name, selections, add_to_campaign, user):
         brief = "Goal: %s %s VND." % (goal["type"], "{:,}".format(int(float(goal["value"]))))
         for k in TRANSIENT_KEYS:
             plan.pop(k, None)
-        settings = _settings_dict()
-        plan.update({"saved": result, "saved_at": str(frappe.utils.now())[:19],
-                     "fc_config": {"config": _jsonable_cfg(env["cfg"]), "calib": env["calib"]},
-                     "fc_config_version": settings.get("forecast_config_version")
-                     or settings.get("fc_config_version") or 0})
+        plan.update({"saved": result, "saved_at": str(frappe.utils.now())[:19]})
+        if "fc_config" not in plan:  # legacy plan built before snapshots existed
+            snapshot_config(plan, env["cfg"], env["calib"])
         frappe.db.set_value("KOC Segment", plan_id, {
             "status": "Ready", "segment_name": list_name[:140],
             "ai_prompt_brief": (brief + (" Note: " + note if note else "")),

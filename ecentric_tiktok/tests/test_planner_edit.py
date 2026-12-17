@@ -158,6 +158,24 @@ class PlanEditTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "not ready"):
             planner_edit.recount_segment("SEG-1", "s1", COND, "bd@ecentric.vn")
 
+    def test_recount_rejects_list_derived_segment(self):
+        plan = self._plan()
+        plan["segments"].append(_seg("list_vip", source="list", list_name="KSEG-LIST", hard={}))
+        self.rows["SEG-1"]["ai_plan_json"] = json.dumps(plan)
+        with self.assertRaisesRegex(Exception, "saved list"):
+            planner_edit.recount_segment("SEG-1", "list_vip", COND, "bd@ecentric.vn")
+
+    def test_recount_refreshes_config_snapshot(self):
+        plan = self._plan()
+        plan["fc_config"], plan["fc_config_version"] = {"config": {"safety_margin": 0.5}, "calib": {}}, 1
+        self.rows["SEG-1"]["ai_plan_json"] = json.dumps(plan)
+        with mock.patch.object(planner, "segment_pool", return_value=(1, [_cand("A")])), \
+                mock.patch.object(planner, "_settings_dict", return_value={"forecast_config_version": 4}):
+            planner_edit.recount_segment("SEG-1", "s1", COND, "bd@ecentric.vn")
+        out = self._plan()
+        self.assertEqual(out["fc_config_version"], 4)
+        self.assertNotEqual(out["fc_config"]["config"]["safety_margin"], 0.5)
+
     # ---------------------------------------------------------------- add audience
     def test_add_audience_rejects_draft_and_own_doc(self):
         for name in ("KSEG-DRAFT", "SEG-1"):
@@ -176,7 +194,7 @@ class PlanEditTests(unittest.TestCase):
 
     def test_add_audience_list_counts_only_new_creators_after_allocation(self):
         members = [_cand("A", 90, 3_000_000), _cand("B", 85, 3_000_000), _cand("N", 80, 3_000_000)]
-        with mock.patch.object(planner_edit, "list_pool", return_value=(3, members)):
+        with mock.patch.object(planner, "list_pool", return_value=(3, members)):
             out = planner_edit.add_audience("SEG-1", "KSEG-LIST", "bd@ecentric.vn")
         seg = out["segment"]
         self.assertEqual(seg["key"], "list_vip_list")
@@ -236,6 +254,18 @@ class PlanEditTests(unittest.TestCase):
         self.assertIn("fc_config_version", plan)
         self.assertEqual(plan["totals"]["koc"], 3)
         json.dumps(plan)
+
+    def test_save_plan_keeps_build_time_config_snapshot(self):
+        built = {"config": {"safety_margin": 0.33, "return_rate": 0.0}, "calib": {"gmv": 1.0}}
+        plan = self._plan()
+        plan["fc_config"], plan["fc_config_version"] = built, 3
+        self.rows["SEG-1"]["ai_plan_json"] = json.dumps(plan)
+        with mock.patch.object(planner, "_settings_dict",
+                               return_value={"forecast_config_version": 9, "fc_safety_margin_pct": 50}):
+            self._save()
+        out = self._plan()
+        self.assertEqual(out["fc_config"], built)
+        self.assertEqual(out["fc_config_version"], 3)
 
     def test_save_plan_is_idempotent(self):
         first = self._save()

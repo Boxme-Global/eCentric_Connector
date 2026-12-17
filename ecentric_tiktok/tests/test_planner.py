@@ -612,21 +612,22 @@ class PlanOrchestrationTests(unittest.TestCase):
         self.campaign = _PermDoc({**self.campaign, **extra})
 
     def test_constraints_stored_and_cast_budget_masked_for_caller_without_permlevel1(self):
-        self._perm_campaign(False, budget=80_000_000, max_cast_buying_budget=5_000_000, target_creators=10)
+        self._perm_campaign(False, budget=80_000_000, max_cast_buying_budget=5_432_109, target_creators=10)
         pid = self._start(goal=15_000_000)["plan_id"]
         self._run_job(pid)
-        self.assertEqual(self._plan(pid)["constraints"],
-                         {"budget": 80_000_000, "min_posting": 10, "cast_budget": 5_000_000})  # raw kept for server
+        stored = self._plan(pid)
+        self.assertEqual(stored["constraints"], {"budget": 80_000_000, "min_posting": 10})
+        self.assertNotIn("5432109", json.dumps(stored))  # the cast budget value is never persisted
         st = planner.plan_status(pid, "bd@ecentric.vn")
         self.assertEqual(st["constraints"], {"budget": 80_000_000, "min_posting": 10, "cast_budget": None,
                                              "cast_budget_hidden": True})
 
     def test_constraints_cast_budget_visible_with_permlevel1(self):
-        self._perm_campaign(True, budget=0, max_cast_buying_budget=5_000_000)
+        self._perm_campaign(True, budget=0, max_cast_buying_budget=5_432_109)
         pid = self._start(goal=15_000_000)["plan_id"]
         self._run_job(pid)
         c = planner.plan_status(pid, "bd@ecentric.vn")["constraints"]
-        self.assertEqual(c, {"budget": None, "min_posting": None, "cast_budget": 5_000_000})
+        self.assertEqual(c, {"budget": None, "min_posting": None, "cast_budget": 5_432_109})
         self.assertNotIn("cast_budget_hidden", c)
 
     def test_constraints_reflect_budget_override(self):
@@ -635,6 +636,21 @@ class PlanOrchestrationTests(unittest.TestCase):
         pid = planner.start_plan("KCP-1", "GMV", 15_000_000, "", {"budget": 30_000_000}, "bd@ecentric.vn")["plan_id"]
         self._run_job(pid)
         self.assertEqual(planner.plan_status(pid, "bd@ecentric.vn")["constraints"]["budget"], 30_000_000)
+
+    def test_plan_status_fails_closed_when_campaign_unreadable(self):
+        self._perm_campaign(True, max_cast_buying_budget=5_432_109)
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        with mock.patch.object(planner, "_campaign_or_none", return_value=None):
+            st = planner.plan_status(pid, "bd@ecentric.vn")
+        self.assertEqual(st["status"], "done")
+        self.assertIsNone(st["constraints"]["cast_budget"])
+        self.assertTrue(st["constraints"]["cast_budget_hidden"])
+        real = frappe.get_doc
+        with mock.patch.object(frappe, "get_doc", side_effect=lambda *a, **k: (_ for _ in ()).throw(
+                Exception("DoesNotExist")) if a and a[0] == "KOC Campaign" else real(*a, **k)):
+            st = planner.plan_status(pid, "bd@ecentric.vn")
+        self.assertTrue(st["constraints"]["cast_budget_hidden"])
 
     # --- status
     def test_plan_status_returns_trimmed_candidates(self):

@@ -154,9 +154,29 @@ class PlanEditTests(unittest.TestCase):
         self.assertEqual(set(out["constraints"]), {"budget", "min_posting", "cast_budget"})
         self.assertIsNone(out["constraints"]["cast_budget"])
         self.assertNotIn("cast_budget_hidden", out["constraints"])
-        plan = self._plan()
-        plan["constraints"]["cast_budget"] = 7_000_000  # simulate a campaign with a cast budget
-        self.assertEqual(planner.public_constraints(plan, object())["cast_budget_hidden"], True)
+        self.assertNotIn("cast_budget", self._plan()["constraints"])
+
+    def test_cast_budget_never_persisted_and_masked_per_caller(self):
+        class _PermDoc(_Doc):
+            allowed = False
+
+            def has_permlevel_access_to(self_, *a, **k):
+                return self_.allowed
+
+        camp = _PermDoc({"name": "KCP-1", "organization": "ORG", "tiktok_shop": "SHOP", "currency": "VND",
+                         "primary_category": "CAT", "budget": 0, "max_cast_buying_budget": 7_654_321,
+                         "target_creators": 0, "start_date": None, "end_date": None})
+        real = frappe.get_doc
+        with mock.patch.object(frappe, "get_doc", side_effect=lambda a, n=None: camp if a == "KOC Campaign" else real(a, n)), \
+                mock.patch.object(planner, "segment_pool", return_value=(1, [_cand("A")])):
+            out = planner_edit.recount_segment("SEG-1", "s1", COND, "bd@ecentric.vn")
+            self.assertIsNone(out["constraints"]["cast_budget"])
+            self.assertTrue(out["constraints"]["cast_budget_hidden"])
+            camp.allowed = True
+            out = planner_edit.recount_segment("SEG-1", "s1", COND, "bd@ecentric.vn")
+            self.assertEqual(out["constraints"]["cast_budget"], 7_654_321)
+            self._save({"s1": ["A"], "s2": ["D"]})
+        self.assertNotIn("7654321", self.rows["SEG-1"]["ai_plan_json"])
 
     def test_recount_requires_owner_or_manager(self):
         with self.assertRaises(frappe.PermissionError):

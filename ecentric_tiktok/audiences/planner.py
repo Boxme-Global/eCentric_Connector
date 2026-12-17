@@ -688,8 +688,9 @@ def _finalize(plan, segments, cand_cache, cfg, campaign, forecast_available):
     budget = budget or None
     cast = _num(_get(campaign, "max_cast_buying_budget")) or None
     min_posting = _num(_get(campaign, "target_creators")) or None
-    plan["constraints"] = {"budget": budget, "min_posting": int(min_posting) if min_posting else None,
-                           "cast_budget": cast}  # raw: masked per caller by public_constraints()
+    # The cast budget is permlevel-1 data: never persisted in ai_plan_json (readable by any KOC Segment reader);
+    # public_constraints() re-reads it from the campaign for privileged callers only.
+    plan["constraints"] = {"budget": budget, "min_posting": int(min_posting) if min_posting else None}
     segments = [{k: v for k, v in s.items() if k not in ("selected", "gmv", "nmv_tr", "cost")} for s in segments]
     live = [s for s in segments if s["enabled"]]
     picks = {s["key"]: [] for s in segments}
@@ -873,12 +874,28 @@ def _can_read_cast_budget(campaign):
 
 
 def public_constraints(plan, campaign):
-    """Allocation constraints for the client; cast_budget is nulled (and flagged) for callers without permlevel 1."""
+    """Allocation constraints for the client. cast_budget comes from the campaign for permlevel-1 callers only;
+    otherwise it is null with cast_budget_hidden (also when the campaign cannot be read: fail closed)."""
     out = dict(plan.get("constraints") or {})
-    if out.get("cast_budget") is not None and not _can_read_cast_budget(campaign):
-        out["cast_budget"] = None
+    out.pop("cast_budget", None)
+    out["cast_budget"] = None
+    if campaign is None:
         out["cast_budget_hidden"] = True
+        return out
+    raw = _num(_get(campaign, "max_cast_buying_budget")) or None
+    if raw is not None:
+        if _can_read_cast_budget(campaign):
+            out["cast_budget"] = raw
+        else:
+            out["cast_budget_hidden"] = True
     return out
+
+
+def _campaign_or_none(name):
+    try:
+        return frappe.get_doc("KOC Campaign", name)
+    except Exception:
+        return None
 
 
 def plan_status(plan_id, user):
@@ -887,7 +904,7 @@ def plan_status(plan_id, user):
     plan = _loads(row.get("ai_plan_json"))
     out = {"plan_id": plan_id, **plan, "candidates": {}}
     if plan.get("constraints"):
-        out["constraints"] = public_constraints(plan, frappe.get_doc("KOC Campaign", plan["campaign"]))
+        out["constraints"] = public_constraints(plan, _campaign_or_none(plan["campaign"]))
     if plan.get("status") == "done":
         cached = _cache_get("ec_plan:cand:" + plan_id)
         money = plan.get("forecast_available", True)

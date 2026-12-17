@@ -1,0 +1,268 @@
+import os
+import sys
+import unittest
+
+APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if APP_ROOT not in sys.path:
+    sys.path.insert(0, APP_ROOT)
+
+from ecentric_tiktok.audiences import forecast as fc  # noqa: E402
+
+
+def cfg():
+    return fc.effective_config({}, [], [], [], "")
+
+
+def creator(**kw):
+    c = {
+        "name": "C1", "effective_gmv": 30_000_000, "gmv_median": 30_000_000,
+        "coop_shops_30d": 3, "creator_level": "L5", "primary_category_link": "BEAUTY",
+        "category_ids_csv": "|BEAUTY|", "category_group": "G1",
+        "buyer_price_band": "Mid (150K-500K)", "channel_strength": "Video Dominant",
+        "has_zalo": 0, "has_email": 0, "ecentric_client_shop_count": 0,
+    }
+    c.update(kw)
+    return c
+
+
+def target(**kw):
+    t = {
+        "category_id": "BEAUTY", "category_group": "G1", "price_band": "Mid (150K-500K)",
+        "collab_type": "Shoppable Cart", "days": 30, "tiktok_shop_id": "SHOP1",
+        "organization": "ORG1", "max_single_koc_fee_cap": 0,
+    }
+    t.update(kw)
+    return t
+
+
+def fcst(c=None, t=None, role="Conversion", tier="none", tap=None, calib=None, lm=None, config=None):
+    return fc.forecast_creator(c or creator(), t or target(), config or cfg(), role, tier,
+                               tap, calib or {}, lm or {})
+
+
+class TestConfig(unittest.TestCase):
+    def test_defaults(self):
+        c = cfg()
+        self.assertAlmostEqual(c["accept_conversion"], 0.30)
+        self.assertAlmostEqual(c["safety_margin"], 0.20)
+        self.assertAlmostEqual(c["post_rate"], 0.70)
+        self.assertAlmostEqual(c["return_rate"], 0.15)
+        self.assertAlmostEqual(c["commission"], 0.10)
+        self.assertEqual(c["level_fees"]["L8"], 10_000_000)
+        self.assertEqual(c["level_fees"]["L0"], 0)
+        self.assertEqual(c["channel_factors"][("Shoppable Cart", "Live Dominant")], 0.5)
+        self.assertEqual(c["g_cat"], 1.0)
+
+    def test_effective_config_category_row_overrides_and_multiplies(self):
+        rows = [{"category": "BEAUTY", "gmv_factor": 1.5, "accept_factor": None, "fee_factor": "",
+                 "post_rate_pct": 60, "return_rate_pct": None, "commission_pct": "",
+                 "sample_cost": None, "related_categories": "A, B,,C"}]
+        c = fc.effective_config({"fc_safety_margin_pct": 25, "fc_sample_cost": ""}, rows, [], [], "BEAUTY")
+        self.assertAlmostEqual(c["post_rate"], 0.60)
+        self.assertEqual(c["g_cat"], 1.5)
+        self.assertEqual(c["a_cat"], 1.0)
+        self.assertAlmostEqual(c["return_rate"], 0.15)   # blank -> global
+        self.assertAlmostEqual(c["safety_margin"], 0.25)
+        self.assertEqual(c["sample_cost"], 150000)
+        self.assertEqual(c["related_categories"], ["A", "B", "C"])
+
+    def test_child_rows_override_defaults(self):
+        c = fc.effective_config({}, [], [{"level": "L5", "fixed_fee": 1_000_000}],
+                                [{"collab_type": "X", "channel_strength": "Y", "factor": 0.2}], "")
+        self.assertEqual(c["level_fees"]["L5"], 1_000_000)
+        self.assertEqual(c["level_fees"]["L8"], 10_000_000)
+        self.assertEqual(c["channel_factors"][("X", "Y")], 0.2)
+
+
+class TestMatching(unittest.TestCase):
+    def test_category_match_order(self):
+        t = target()
+        self.assertEqual(fc.category_match(creator(), t, []), "primary")
+        self.assertEqual(fc.category_match(creator(primary_category_link="X", category_ids_csv="|X|BEAUTY|"), t, []), "secondary")
+        self.assertEqual(fc.category_match(creator(primary_category_link="X", category_ids_csv="|X|R|"), t, ["R"]), "related")
+        self.assertEqual(fc.category_match(creator(primary_category_link="X", category_ids_csv="|X|"), t, ["R"]), "group")
+        self.assertEqual(fc.category_match(creator(primary_category_link="X", category_ids_csv="|X|", category_group="G9"), t, []), "other")
+
+    def test_relationship_tier_levels(self):
+        t = target()
+        c = creator()
+        same = [{"tiktok_shop": "SHOP1", "organization": "", "relation_type": "", "is_ecentric_client_shop": 0, "tap_gmv": 5}]
+        self.assertEqual(fc.relationship_tier(c, same, t, False), "same_brand")
+        org = [{"tiktok_shop": "OTHER", "organization": "ORG1", "relation_type": "Sold", "is_ecentric_client_shop": 0, "tap_gmv": 0}]
+        self.assertEqual(fc.relationship_tier(c, org, t, False), "same_brand")
+        no_evidence = [{"tiktok_shop": "SHOP1", "organization": "", "relation_type": "", "is_ecentric_client_shop": 0, "tap_gmv": 0}]
+        self.assertEqual(fc.relationship_tier(c, no_evidence, t, False), "none")
+        client = [{"tiktok_shop": "S2", "organization": "O2", "relation_type": "", "is_ecentric_client_shop": 1, "tap_gmv": 0}]
+        self.assertEqual(fc.relationship_tier(c, client, t, False), "ecentric_client")
+        self.assertEqual(fc.relationship_tier(creator(ecentric_client_shop_count=2), [], t, False), "ecentric_client")
+        self.assertEqual(fc.relationship_tier(c, [], t, True), "ecentric_campaign")
+        self.assertEqual(fc.relationship_tier(c, [], t, False), "none")
+
+    def test_price_factor(self):
+        c = cfg()
+        self.assertEqual(fc.price_factor(c, "Mid (150K-500K)", "Mid (150K-500K)"), 1.0)
+        self.assertEqual(fc.price_factor(c, "Mid (150K-500K)", "Masstige (500K-2M)"), 0.8)
+        self.assertEqual(fc.price_factor(c, "Mass (<150K)", "Premium (>2M)"), 0.5)
+        self.assertEqual(fc.price_factor(c, "Unknown", "Premium (>2M)"), 1.0)
+        self.assertEqual(fc.price_factor(c, "", ""), 1.0)
+
+
+class TestForecast(unittest.TestCase):
+    def test_forecast_exact_band(self):
+        f = fcst()
+        self.assertAlmostEqual(f["gmv_mid"], 10_000_000)
+        self.assertAlmostEqual(f["gmv_lo"], 7_500_000)
+        self.assertAlmostEqual(f["gmv_hi"], 12_500_000)
+        self.assertAlmostEqual(f["p_accept"], 0.30)
+        self.assertAlmostEqual(f["p_post"], 0.70)
+        self.assertAlmostEqual(f["exp_gmv"], 2_100_000)
+        self.assertEqual(f["data_quality"], "exact")
+        # cost: 0.3*150000 + 0.3*0.7*L5 fee(0)
+        self.assertAlmostEqual(f["cost"], 45_000)
+        self.assertAlmostEqual(f["commission"], 0.3 * 0.7 * 10_000_000 * 0.10)
+
+    def test_forecast_range_only_band(self):
+        f = fcst(creator(gmv_median=0))
+        self.assertEqual(f["data_quality"], "range")
+        self.assertAlmostEqual(f["gmv_mid"], 10_000_000)
+        self.assertAlmostEqual(f["gmv_lo"], 10_000_000)
+        self.assertAlmostEqual(f["gmv_hi"], 20_000_000)
+
+    def test_forecast_thin_data_uses_level_median(self):
+        f = fcst(creator(effective_gmv=0, gmv_median=0, coop_shops_30d=0), lm={"L5": 4_000_000})
+        self.assertAlmostEqual(f["gmv_mid"], 4_000_000)
+        self.assertAlmostEqual(f["gmv_lo"], 2_000_000)
+        self.assertAlmostEqual(f["gmv_hi"], 6_000_000)
+        self.assertEqual(f["data_quality"], "thin")
+        f2 = fcst(creator(effective_gmv=0, gmv_median=0, coop_shops_30d=0), lm={})
+        self.assertEqual(f2["gmv_mid"], 0)
+
+    def test_forecast_without_target_category(self):
+        f = fcst(t=target(category_id="", category_group=""))
+        self.assertAlmostEqual(f["gmv_mid"], 10_000_000 * 0.2)
+
+    def test_forecast_relationship_and_contact_raise_accept(self):
+        f = fcst(c=creator(has_zalo=1), tier="ecentric_client")
+        self.assertAlmostEqual(f["p_accept"], 0.30 * 1.5 * 1.15)
+        self.assertAlmostEqual(f["gmv_mid"], 10_000_000 * 1.2)
+        f = fcst(c=creator(has_email=1), tier="same_brand", role="Seeding")
+        self.assertAlmostEqual(f["p_accept"], 0.95)   # 0.45*2.0*1.15 clamped
+
+    def test_forecast_fee_capped_by_campaign(self):
+        c = creator(creator_level="L8")
+        f = fcst(c=c, t=target(max_single_koc_fee_cap=4_000_000))
+        self.assertAlmostEqual(f["cost"], 0.3 * 150_000 + 0.3 * 0.7 * 4_000_000)
+        f = fcst(c=c)
+        self.assertAlmostEqual(f["cost"], 0.3 * 150_000 + 0.3 * 0.7 * 10_000_000)
+
+    def test_forecast_tap_blend_and_calib_and_days(self):
+        f = fcst(t=target(days=60), tap=20_000_000)
+        base = 0.5 * 10_000_000 + 0.5 * 20_000_000
+        self.assertAlmostEqual(f["gmv_mid"], base * 2)
+        self.assertAlmostEqual(f["gmv_lo"], f["gmv_mid"] * (1 - 0.25 * 0.9))
+        f = fcst(calib={"accept": {"Conversion": 2.0}, "post": 0.5, "gmv": 2.0})
+        self.assertAlmostEqual(f["gmv_mid"], 20_000_000)
+        self.assertAlmostEqual(f["p_accept"], 0.6)
+        self.assertAlmostEqual(f["p_post"], 0.35)
+
+    def test_shrink_rate_prior_dominates_without_history(self):
+        self.assertEqual(fc.shrink_rate(0, 0, 0.3, 20), 0.3)
+        self.assertAlmostEqual(fc.shrink_rate(80, 100, 0.3, 20), (80 + 6) / 120)
+
+    def test_to_tr(self):
+        self.assertEqual(fc.to_tr(2_600_000), 3)
+        self.assertEqual(fc.to_tr(0), 0)
+
+
+def cand(name, exp, cost=0.0, fit=1.0, rank=0, p=0.5, fee=0.0):
+    # gmv_mid * p * p == exp
+    return {"creator": name, "fit": fit, "same_cat_rank": rank,
+            "f": {"gmv_lo": exp * 0.5, "gmv_mid": exp / (p * p), "gmv_hi": exp * 1.5,
+                  "p_accept": p, "p_post": p, "exp_gmv": exp, "cost": cost,
+                  "commission": exp * 0.1, "fee_cost": fee, "data_quality": "exact"}}
+
+
+def seg(key, cands, take_cap=10, order=0):
+    return {"key": key, "order": order, "take_cap": take_cap, "candidates": cands}
+
+
+CONS = {"budget": None, "cast_budget": None, "min_posting": None, "return_rate": 0.15}
+
+
+class TestAllocate(unittest.TestCase):
+    def test_allocate_orders_by_potential_and_dedups(self):
+        a = seg("A", [cand("X", 5_000_000), cand("Y", 4_000_000)], order=0)
+        b = seg("B", [cand("X", 9_000_000), cand("Z", 8_000_000)], order=1)
+        # B has higher potential -> B wins X; A listed first but processed second
+        r = fc.allocate([a, b], 1e12, "GMV", cfg(), CONS)
+        self.assertEqual(r["picks"]["B"], ["X", "Z"])
+        self.assertEqual(r["picks"]["A"], ["Y"])
+        a2 = seg("A", [cand("X", 9_000_000), cand("Y", 8_000_000)], order=0)
+        b2 = seg("B", [cand("X", 5_000_000), cand("Z", 4_000_000)], order=1)
+        r = fc.allocate([b2, a2], 1e12, "GMV", cfg(), CONS)
+        self.assertEqual(r["picks"]["A"], ["X", "Y"])
+        self.assertEqual(r["picks"]["B"], ["Z"])
+
+    def test_allocate_orders_within_segment_by_fit_times_exp_then_rank(self):
+        s = seg("A", [cand("low", 1_000_000, fit=1), cand("hi", 1_000_000, fit=2, rank=3),
+                      cand("tie", 1_000_000, fit=2, rank=1)])
+        r = fc.allocate([s], 1e12, "GMV", cfg(), CONS)
+        self.assertEqual(r["picks"]["A"], ["tie", "hi", "low"])
+
+    def test_allocate_stops_at_goal_with_safety_margin(self):
+        s = seg("A", [cand("a", 4_000_000), cand("b", 4_000_000), cand("c", 4_000_000), cand("d", 4_000_000)])
+        # goal 10M * 1.2 = 12M -> needs 3 picks
+        r = fc.allocate([s], 10_000_000, "GMV", cfg(), CONS)
+        self.assertEqual(r["picks"]["A"], ["a", "b", "c"])
+        self.assertEqual(r["unmet"], [])
+        self.assertEqual(r["totals"]["gmv_tr"], 12)
+        self.assertEqual(r["totals"]["pct"], 120)
+
+    def test_allocate_stops_on_budget(self):
+        s = seg("A", [cand("a", 1e6, cost=400_000), cand("b", 1e6, cost=400_000), cand("c", 1e6, cost=400_000)])
+        cons = dict(CONS, budget=1_000_000)
+        r = fc.allocate([s], 1e12, "GMV", cfg(), cons)
+        self.assertIn("budget", r["unmet"])
+        self.assertEqual(r["picks"]["A"], ["a", "b"])
+        self.assertLessEqual(800_000, 1_000_000)
+
+    def test_allocate_stops_on_cast_budget(self):
+        s = seg("A", [cand("a", 1e6, cost=1, fee=600_000), cand("b", 1e6, cost=1, fee=600_000)])
+        r = fc.allocate([s], 1e12, "GMV", cfg(), dict(CONS, cast_budget=1_000_000))
+        self.assertIn("cast_budget", r["unmet"])
+        self.assertEqual(r["picks"]["A"], ["a"])
+
+    def test_allocate_reports_pool_exhausted(self):
+        s = seg("A", [cand("a", 1e6)])
+        r = fc.allocate([s], 1e9, "GMV", cfg(), CONS)
+        self.assertIn("pool", r["unmet"])
+        self.assertIn("goal", r["unmet"])
+
+    def test_allocate_take_cap_and_min_posting(self):
+        s = seg("A", [cand("a", 1e6), cand("b", 1e6), cand("c", 1e6)], take_cap=2)
+        r = fc.allocate([s], 1.0, "GMV", cfg(), dict(CONS, min_posting=5))
+        self.assertEqual(r["picks"]["A"], ["a", "b"])
+        self.assertIn("min_posting", r["unmet"])
+        self.assertNotIn("goal", r["unmet"])
+
+    def test_totals_equal_sum_of_rounded_parts(self):
+        a = seg("A", [cand("a", 1_200_000), cand("b", 1_200_000)], order=0)
+        b = seg("B", [cand("c", 1_200_000), cand("d", 1_200_000)], order=1)
+        r = fc.allocate([a, b], 1e12, "GMV", cfg(), CONS)
+        self.assertEqual(r["totals"]["gmv_tr"], sum(s["gmv_tr"] for s in r["seg_totals"].values()))
+        self.assertEqual(r["totals"]["cost_tr"], sum(s["cost_tr"] for s in r["seg_totals"].values()))
+        self.assertEqual(r["totals"]["koc"], 4)
+        self.assertEqual(r["seg_totals"]["A"]["gmv_tr"], 2)
+        self.assertEqual(r["totals"]["gmv_tr"], 4)   # 2 + 2, not round(4.8)=5
+
+    def test_allocate_nmv_goal_applies_return_rate(self):
+        cands = [cand(n, 4_000_000) for n in "abcdef"]
+        gmv = fc.allocate([seg("A", list(cands))], 10_000_000, "GMV", cfg(), CONS)
+        nmv = fc.allocate([seg("A", list(cands))], 10_000_000, "NMV", cfg(), CONS)
+        # GMV: 12M/4M=3 picks; NMV: 3.4M each -> 12/3.4 -> 4 picks
+        self.assertEqual(len(gmv["picks"]["A"]), 3)
+        self.assertEqual(len(nmv["picks"]["A"]), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

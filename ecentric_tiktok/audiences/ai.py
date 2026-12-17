@@ -11,19 +11,22 @@ from .compiler import SegmentDefinitionError, validate_segment_definition
 from .registry import serialize_field_catalog_for_ai
 
 OPENROUTER_ANALYSIS_MODELS = (
-    "deepseek/deepseek-v4.1-flash-1214:batch",
+    "deepseek/deepseek-v4.1-flash-1017:batch",
     "deepseek/deepseek-v4.1-flash-1214",
     "google/gemini-3.8-flash",
     "anthropic/claude-haiku-5.5",
-    "google/gemini-flash-latest",
+    "~google/gemini-flash-latest",
     "google/gemma-4-31b-it:free",
     "nvidia/nemotron-3.5-super-vl:free",
-    "z-ai/glm-latest:free",
+    "z-ai/glm-5.3:free",
 )
 
 OPENROUTER_DECISION_MODELS = (
-    "nvidia/nemotron-3.5-decision-8b:free",
-    "google/gemini-decision-latest",
+    "google/gemma-4-26b-a4b-it:free",
+    "google/gemma-4-31b-it:free",
+    "z-ai/glm-5.3:free",
+    "~google/gemini-flash-latest",
+    "deepseek/deepseek-v4.1-flash-1214",
 )
 
 GEMINI_ANALYSIS_MODELS = (
@@ -38,16 +41,15 @@ GEMINI_DECISION_MODELS = (
 
 # Conservative blended USD cost per 1K tokens (used for hard daily budget tracking)
 MODEL_COST_PER_1K_USD = {
-    "deepseek/deepseek-v4.1-flash-1214:batch": 0.00025,
+    "deepseek/deepseek-v4.1-flash-1017:batch": 0.00025,
     "deepseek/deepseek-v4.1-flash-1214": 0.0005,
     "google/gemini-3.8-flash": 0.0006,
     "anthropic/claude-haiku-5.5": 0.0020,
-    "google/gemini-flash-latest": 0.0006,
+    "~google/gemini-flash-latest": 0.0006,
+    "google/gemma-4-26b-a4b-it:free": 0.0,
     "google/gemma-4-31b-it:free": 0.0,
     "nvidia/nemotron-3.5-super-vl:free": 0.0,
-    "z-ai/glm-latest:free": 0.0,
-    "nvidia/nemotron-3.5-decision-8b:free": 0.0,
-    "google/gemini-decision-latest": 0.0004,
+    "z-ai/glm-5.3:free": 0.0,
     "gemini-2.5-flash-lite": 0.0003,
     "gemini-2.5-flash": 0.0006,
     "gemini-2.5-pro": 0.0025,
@@ -56,7 +58,7 @@ MODEL_COST_PER_1K_USD = {
 MAX_PROMPT_CHARS = 280
 DECISION_MAX_TOKENS = 450
 ANALYSIS_MAX_TOKENS = 600
-LLM_TIMEOUT_SECONDS = 12
+LLM_TIMEOUT_SECONDS = 20
 USER_BURST_PER_MIN = 5
 USER_COOLDOWN_SECONDS = 10
 CACHE_TTL_SECONDS = 86400
@@ -486,7 +488,8 @@ def _call_openrouter_json(
     enable_batch_cache=False,
     timeout=LLM_TIMEOUT_SECONDS,
 ):
-    if enable_batch_cache:
+    supports_cache_ctrl = model.startswith(("anthropic/", "google/gemini", "~google/gemini", "deepseek/"))
+    if enable_batch_cache and supports_cache_ctrl:
         sys_msg = {
             "role": "system",
             "content": [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
@@ -494,33 +497,42 @@ def _call_openrouter_json(
     else:
         sys_msg = {"role": "system", "content": system_prompt}
 
-    payload = {
-        "model": model,
-        "messages": [sys_msg, {"role": "user", "content": user_prompt}],
-        "temperature": 0.1,
-        "max_tokens": int(max_tokens),
-        "response_format": {"type": "json_object"},
-    }
-    req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://ecentric-partners.s.frappe.cloud",
-            "X-Title": "eCentric KOC CRM",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
-        txt = body["choices"][0]["message"]["content"]
-        usage_meta = body.get("usage") or {}
-        usage = {
-            "total_tokens": int(usage_meta.get("total_tokens") or 0),
-            "cost_usd": usage_meta.get("cost"),
+    def _send(use_resp_fmt=True):
+        payload = {
+            "model": model,
+            "messages": [sys_msg, {"role": "user", "content": user_prompt}],
+            "temperature": 0.1,
+            "max_tokens": int(max_tokens),
         }
-        return _extract_json_text(txt), usage
+        if use_resp_fmt:
+            payload["response_format"] = {"type": "json_object"}
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://ecentric-partners.s.frappe.cloud",
+                "X-Title": "eCentric KOC CRM",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            txt = body["choices"][0]["message"]["content"]
+            usage_meta = body.get("usage") or {}
+            usage = {
+                "total_tokens": int(usage_meta.get("total_tokens") or 0),
+                "cost_usd": usage_meta.get("cost"),
+            }
+            return _extract_json_text(txt), usage
+
+    try:
+        return _send(use_resp_fmt=True)
+    except urllib.error.HTTPError as exc:
+        if getattr(exc, "code", 0) == 400:
+            return _send(use_resp_fmt=False)
+        raise
 
 
 def test_ai_connection(runtime_cfg, timeout=8):

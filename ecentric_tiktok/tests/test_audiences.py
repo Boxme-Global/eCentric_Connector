@@ -312,8 +312,8 @@ class AudiencesTests(unittest.TestCase):
                 "ai_max_calls_per_site_day": 5,
             },
             settings_doc={
-                "ai_analysis_model": "deepseek/deepseek-v4.1-flash-1214:batch",
-                "ai_decision_model": "google/gemini-decision-latest",
+                "ai_analysis_model": "deepseek/deepseek-v4.1-flash-1017:batch",
+                "ai_decision_model": "~google/gemini-flash-latest",
             },
         )
 
@@ -328,7 +328,7 @@ class AudiencesTests(unittest.TestCase):
             return_value=(valid_json, {"total_tokens": 300, "cost_usd": 0.002}),
         ) as mocked_or:
             r1 = define_segment_with_ai("KOC", "KOC FMCG", runtime_cfg=cfg, guard_store=store, user="u1@ec.vn")
-            self.assertEqual(r1["engine"], "google/gemini-decision-latest")
+            self.assertEqual(r1["engine"], "~google/gemini-flash-latest")
             self.assertFalse(r1["cache_hit"])
             self.assertEqual(mocked_or.call_count, 1)
 
@@ -364,7 +364,7 @@ class AudiencesTests(unittest.TestCase):
             self.assertEqual(r_kill["fallback_reason"], "kill_switch")
 
             # Exceed daily budget ($0.01) via another user so u1 hits budget cap cleanly
-            store.record_usage("other@ec.vn", "google/gemini-decision-latest", cost_usd=0.02)
+            store.record_usage("other@ec.vn", "~google/gemini-flash-latest", cost_usd=0.02)
             clock[0] += 15.0
             r_budget = define_segment_with_ai("KOC", "KOC Beauty", runtime_cfg=cfg, guard_store=store, user="u1@ec.vn")
             self.assertEqual(r_budget["fallback_reason"], "daily_budget_exceeded")

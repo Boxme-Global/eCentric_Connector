@@ -267,17 +267,20 @@ class AIGuardrailStore:
 
         return True, ""
 
-    def record_usage(self, user, model, total_tokens=0, cost_usd=None):
+    def record_usage(self, user, model, total_tokens=0, cost_usd=None, count_user=True):
+        """Record one LLM call. With count_user=False (2nd call of a multi-call user action) only
+        site/day calls and USD are added; cooldown, burst and user/day counters are skipped."""
         now = float(self.now_fn())
         day = self._day_key()
         uh = self._user_hash(user)
 
-        self._set_num(f"ec_ai:cool:{uh}", now, ttl=120)
-        b_key = f"ec_ai:burst:{uh}:{self._min_bucket()}"
-        self._set_num(b_key, int(self._get_num(b_key, 0)) + 1, ttl=120)
+        if count_user:
+            self._set_num(f"ec_ai:cool:{uh}", now, ttl=120)
+            b_key = f"ec_ai:burst:{uh}:{self._min_bucket()}"
+            self._set_num(b_key, int(self._get_num(b_key, 0)) + 1, ttl=120)
 
-        u_key = f"ec_ai:u:{day}:{uh}"
-        self._set_num(u_key, int(self._get_num(u_key, 0)) + 1)
+            u_key = f"ec_ai:u:{day}:{uh}"
+            self._set_num(u_key, int(self._get_num(u_key, 0)) + 1)
 
         s_key = f"ec_ai:site:{day}"
         self._set_num(s_key, int(self._get_num(s_key, 0)) + 1)
@@ -533,6 +536,24 @@ def _call_openrouter_json(
         if getattr(exc, "code", 0) == 400:
             return _send(use_resp_fmt=False)
         raise
+
+
+def call_llm_json(cfg, role, system_prompt, user_prompt, max_tokens):
+    """Role-routed JSON LLM call. role is "analysis" or "decision". Returns (json_obj, usage);
+    usage has at least total_tokens. Provider errors propagate to the caller."""
+    model = cfg["analysis_model"] if role == "analysis" else cfg["decision_model"]
+    if cfg.get("provider") == "openrouter":
+        out, usage = _call_openrouter_json(
+            cfg["api_key"], model, system_prompt, user_prompt, max_tokens,
+            bool(cfg.get("enable_batch_cache")),
+        )
+    else:
+        out, usage = _call_gemini_json(
+            cfg["api_key"], system_prompt + "\n\n" + user_prompt, model, max_tokens,
+        )
+    usage = dict(usage or {})
+    usage.setdefault("total_tokens", 0)
+    return out, usage
 
 
 def test_ai_connection(runtime_cfg, timeout=8):

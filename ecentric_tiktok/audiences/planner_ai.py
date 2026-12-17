@@ -42,6 +42,7 @@ class PlanOutputError(ValueError):
 def _clean_text(value, limit):
     txt = _SCRIPT_RE.sub(" ", str(value or ""))
     txt = _TAG_RE.sub("", txt)
+    txt = txt.replace("<", "").replace(">", "")  # no partial tags / fence markers survive
     txt = "".join(ch for ch in txt if ch >= " " or ch in ("\n", "\t"))
     txt = re.sub(r"\s+", " ", txt).strip()
     return txt[:limit].strip()
@@ -56,6 +57,18 @@ def sanitize_brief(text):
 
 
 # ---------------------------------------------------------------- prompts
+
+def _usable_note(ctx):
+    """Return (note_text, ignored). Rejected / too-long notes are ignored, not fatal."""
+    raw = str((ctx or {}).get("note") or "")
+    if not raw.strip():
+        return "", False
+    try:
+        note = sanitize_ai_prompt(_HANDLE_RE.sub("", raw))
+    except ValueError:
+        return "", True
+    return note.replace("<", "").replace(">", ""), False
+
 
 def build_analysis_prompt(ctx, more=None):
     """Return (system_prompt, user_prompt) for call #1. Aggregate/campaign data only."""
@@ -75,12 +88,9 @@ def build_analysis_prompt(ctx, more=None):
         '"why": "<=200 chars", "signals": ["category", "channel_video"], "suggested_take": 45}]}\n'
         "Return 2 to 6 segments."
     )
-    brief = sanitize_brief(ctx.get("brief")).replace("<<<", "").replace(">>>", "")
-    brief = _HANDLE_RE.sub("", brief)
-    try:
-        note = sanitize_ai_prompt(_HANDLE_RE.sub("", str(ctx.get("note") or ""))) if ctx.get("note") else ""
-    except ValueError:
-        note = ""
+    brief = _HANDLE_RE.sub("", sanitize_brief(ctx.get("brief")))
+    brief = brief.replace("<", "").replace(">", "")  # last transform: no fence marker can be rebuilt
+    note, _ = _usable_note(ctx)
     facts = {
         "category": ctx.get("category"),
         "category_group": ctx.get("category_group"),
@@ -147,7 +157,7 @@ def validate_plan_output(raw, min_segments=2, max_segments=MAX_SEGMENTS):
         key = str(item.get("key") or "").strip()
         label = key or "?"
         if not _KEY_RE.match(key):
-            dropped.append(f"{label}: invalid_key")
+            dropped.append(f"{_clean_text(label, 40)}: invalid_key")
             continue
         if key in seen:
             dropped.append(f"{key}: duplicate_key")
@@ -235,7 +245,7 @@ def _condition_text(c):
 
 
 def _group_coverage(group, field_coverage):
-    vals = [float(field_coverage.get(c.get("field"), 1.0)) for c in group.get("conditions") or []]
+    vals = [float(field_coverage.get(c.get("field"), 100.0)) for c in group.get("conditions") or []]
     return max(vals) if vals else 0.0
 
 
@@ -263,7 +273,9 @@ def _build_hard_and_soft(raw_entry, field_coverage):
         extras = [groups[i] for i in range(len(groups)) if i not in keep]
         hard = {**hard, "groups": [groups[i] for i in range(len(groups)) if i in keep]}
         for g in extras:
-            soft.append(" or ".join(_condition_text(c) for c in g["conditions"]))
+            text = _clean_text(" or ".join(_condition_text(c) for c in g["conditions"]), 80)
+            if text:
+                soft.append(text)
         notes.append(f"Moved {len(extras)} extra condition group(s) to soft preferences.")
     return hard, soft, notes
 
@@ -350,7 +362,7 @@ def _classify_error(exc):
         return "timeout"
     if isinstance(exc, urllib.error.URLError) and isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
         return "timeout"
-    if isinstance(exc, ValueError):
+    if isinstance(exc, (ValueError, OverflowError)):
         return "invalid_output"
     return "provider_error"
 
@@ -369,41 +381,53 @@ def run_ai_plan(ctx, cfg, store, user, more=None):
     def fallback(reason):
         plan = template_plan(ctx)
         segs = plan["segments"]
-        notes = ["Template plan used (" + reason + ")."]
+        fb_notes = list(notes) + ["Template plan used (" + reason + ")."]
         if more:
             segs = [s for s in segs if _more_dedupe_key(s["hard"]) not in used_keys]
             if not segs:
-                notes.append("No new segments available.")
+                fb_notes.append("No new segments available.")
         return {"approach": plan["approach"], "segments": segs,
                 "engine": {**engine, "analysis": "template", "decision": "template",
                            "fallback": True, "fallback_reason": reason},
-                "notes": notes}
+                "notes": fb_notes}
+
+    notes = []
+    if _usable_note(ctx)[1]:
+        notes.append("note_ignored")
 
     allowed, reason = store.check_limits(user, cfg)
     if not allowed:
         return fallback(reason or "blocked")
 
-    calls = {"n": 0}
+    state = {"user_counted": False}
 
     def llm(role, system, user_prompt, tokens, validate):
+        model = cfg.get(role + "_model")
         last = None
         for attempt in range(2):
             prompt = user_prompt if attempt == 0 else user_prompt + "\n\n" + RETRY_SUFFIX
             try:
                 out, usage = call_llm_json(cfg, role, system, prompt, tokens)
-            except ValueError as exc:  # unparseable JSON from the provider: no usage reported
+            except (ValueError, OverflowError) as exc:  # provider answered but unparseable: still billed
+                store.record_usage(user, model, 0, count_user=not state["user_counted"])
+                state["user_counted"] = True
                 last = exc
                 continue
-            store.record_usage(user, cfg.get(role + "_model"), total_tokens=int((usage or {}).get("total_tokens") or 0),
-                               count_user=calls["n"] == 0)
-            calls["n"] += 1
+            except Exception:  # transport failure: one user unit, no cost
+                if not state["user_counted"]:
+                    store.record_usage(user, model, 0, cost_usd=0.0, count_user=True)
+                    state["user_counted"] = True
+                raise
+            usage = usage or {}
+            store.record_usage(user, model, total_tokens=int(usage.get("total_tokens") or 0),
+                               cost_usd=usage.get("cost_usd"), count_user=not state["user_counted"])
+            state["user_counted"] = True
             try:
                 return validate(out)
-            except ValueError as exc:
+            except (ValueError, OverflowError) as exc:
                 last = exc
         raise last
 
-    notes = []
     try:
         sys1, usr1 = build_analysis_prompt(ctx, more)
         plan = llm("analysis", sys1, usr1, ANALYSIS_TOKENS,
@@ -420,14 +444,25 @@ def run_ai_plan(ctx, cfg, store, user, more=None):
         return fallback(_classify_error(exc))
 
     final = []
+    seen_hard = {}
     for seg in segments:
         c = conds[seg["key"]]
-        if more and _more_dedupe_key(c["hard"]) in used_keys:
+        sig = _more_dedupe_key(c["hard"])
+        if more and sig in used_keys:
             notes.append(f"{seg['key']}: duplicates an existing segment; dropped.")
             continue
-        final.append({**seg, "hard": c["hard"], "soft": c["soft"], "notes": c["notes"],
-                      "from_template": c["from_template"]})
-        used_keys.add(_more_dedupe_key(c["hard"]))
+        if not more and sig in seen_hard:
+            first = seen_hard[sig]
+            first["suggested_take"] = max(first["suggested_take"], seg["suggested_take"])
+            msg = f"Merged duplicate segment {seg['key']} into {first['key']}."
+            first["notes"].append(msg)
+            notes.append(msg)
+            continue
+        item = {**seg, "hard": c["hard"], "soft": c["soft"], "notes": list(c["notes"]),
+                "from_template": c["from_template"]}
+        final.append(item)
+        seen_hard[sig] = item
+        used_keys.add(sig)
     if more and not final:
         notes.append("No new segments found.")
     notes.extend(plan["dropped"])

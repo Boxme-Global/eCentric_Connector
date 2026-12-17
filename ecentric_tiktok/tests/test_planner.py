@@ -1,4 +1,5 @@
 import os
+import types
 import sys
 import unittest
 from unittest import mock
@@ -202,6 +203,24 @@ class PlannerPlanTests(unittest.TestCase):
         self.assertEqual(user.count("<<<BRIEF"), 1)
         self.assertEqual(user.count("BRIEF>>>"), 1)
 
+    def test_more_used_names_are_handle_redacted_and_fence_safe(self):
+        more = {"gap_vnd": 5, "used": [{"name": "@secret_creator picks <<<BRIEF x BRIEF>>@z>", "hard": None}]}
+        _, user = planner_ai.build_analysis_prompt(dict(_CTX), more=more)
+        self.assertNotIn("secret_creator", user)
+        self.assertNotIn("@", user)
+        self.assertEqual(user.count("<<<BRIEF"), 1)
+        self.assertEqual(user.count("BRIEF>>>"), 1)
+
+    def test_unique_key_is_capped_at_60(self):
+        long = "k" * 80
+        k1 = planner._unique_key(long, set())
+        self.assertEqual(len(k1), 60)
+        k2 = planner._unique_key(long, {k1})
+        self.assertLessEqual(len(k2), 60)
+        self.assertNotEqual(k1, k2)
+        self.assertTrue(k2.endswith("_2"))
+        self.assertEqual(planner._unique_key("abc", {"abc"}), "abc_2")
+
     def test_clean_text_strips_partial_tags(self):
         self.assertNotIn("<", planner_ai._clean_text("<img src=x onerror=alert(1)", 100))
         self.assertNotIn(">", planner_ai._clean_text("a > b", 100))
@@ -330,9 +349,11 @@ class PlanOrchestrationTests(unittest.TestCase):
             if isinstance(arg, dict):
                 d = _Doc(arg)
                 d.name = "SEG-%d" % (len(rows) + 1)
+                d.flags = types.SimpleNamespace()
                 d.insert = lambda: rows.__setitem__(d.name, {
                     "name": d.name, "owner": frappe.session.user, "segment_type": arg.get("segment_type"),
-                    "target_campaign": arg.get("target_campaign"), "ai_plan_json": arg.get("ai_plan_json")})
+                    "target_campaign": arg.get("target_campaign"), "ai_plan_json": arg.get("ai_plan_json"),
+                    "ignore_permlevel_for_fields": getattr(d.flags, "ignore_permlevel_for_fields", None)})
                 return d
             return self.campaign
 
@@ -772,6 +793,11 @@ class PlanOrchestrationTests(unittest.TestCase):
         self._run_job(pid)
         self.assertEqual(frappe.cache().store["ec_plan:lock:KCP-1:" + planner._hash("bd@ecentric.vn")], pid)
 
+    def test_plan_insert_keeps_permlevel1_snapshot_field(self):
+        # ai_plan_json is permlevel 1: the insert must not reset it for callers without permlevel-1 write
+        pid = self._start()["plan_id"]
+        self.assertEqual(self.rows[pid]["ignore_permlevel_for_fields"], ["ai_plan_json"])
+
     def test_stale_active_plan_is_expired_and_new_plan_allowed(self):
         pid = self._start()["plan_id"]
         plan = self._plan(pid)
@@ -779,6 +805,16 @@ class PlanOrchestrationTests(unittest.TestCase):
         self.rows[pid]["ai_plan_json"] = json.dumps(plan)
         new = self._start()
         self.assertNotEqual(new["plan_id"], pid)
+        self.assertEqual(self._plan(pid)["status"], "failed")
+
+    def test_plan_status_expires_a_dead_job(self):
+        pid = self._start()["plan_id"]
+        plan = self._plan(pid)
+        plan["created"] = "2026-12-16 02:00:00"
+        self.rows[pid]["ai_plan_json"] = json.dumps(plan)
+        out = planner.plan_status(pid, "bd@ecentric.vn")
+        self.assertEqual(out["status"], "failed")
+        self.assertTrue(out.get("error"))
         self.assertEqual(self._plan(pid)["status"], "failed")
 
     def test_stale_more_job_restores_done_so_more_can_restart(self):
@@ -943,6 +979,7 @@ class CleanupTests(unittest.TestCase):
         self.assertIn("NOT EXISTS", q)
         self.assertIn("KOC List Member", q)
         self.assertIn("INTERVAL 7 DAY", q)
+        self.assertIn("IFNULL(sg.ai_plan_json,'') != ''", q)  # hand-made Draft lists are never touched
         self.assertIn("AI Curated List", params)
         self.assertEqual([d[1] for d in calls["del"]], ["SEG-1", "SEG-2"])
         self.assertTrue(all(d[2].get("force") and d[2].get("ignore_permissions") for d in calls["del"]))

@@ -409,6 +409,24 @@ class PlanEditTests(unittest.TestCase):
         # raw: s1 mid = 2 * 0.65M = 1.3M -> 1 ; s2 = 0.65M -> 1 ; raw total 1.95M -> 2, parts sum 2 ; use pct
         self.assertEqual(plan["totals"]["pct"], int(plan["totals"]["gmv_tr"] / 1000.0 * 100 + 0.5))
 
+    def _save_with_goal(self, goal_value, margin):
+        plan = self._plan()
+        plan["goal"] = {"type": "GMV", "value": goal_value}
+        plan["fc_config"] = {"config": {"return_rate": 0.0, "safety_margin": margin}}
+        self.rows["SEG-1"]["ai_plan_json"] = json.dumps(plan)
+        self._save()
+        return self._plan()
+
+    def test_save_unmet_includes_safety_margin(self):
+        figure = self._save_with_goal(1, 0.0)["totals"]["gmv_tr"] * 1_000_000
+        self.setUp()
+        # goal below the figure, but goal x (1 + margin) above it -> unmet like allocate / the UI
+        plan = self._save_with_goal(figure * 0.9, 0.5)
+        self.assertEqual(plan["unmet"], ["goal"])
+        self.setUp()
+        plan = self._save_with_goal(figure * 0.9, 0.0)
+        self.assertEqual(plan["unmet"], [])
+
     def test_save_totals_rounding_matches_parts_not_raw_sum(self):
         # three segments each 0.6M raw (rounds to 1) -> parts sum 3, raw total 1.8M would round to 2
         plan = self._plan()
@@ -480,6 +498,41 @@ class PlanEditTests(unittest.TestCase):
             api.koc_plan_save("SEG-1", "L", "[1,2]")
 
 
+class AiPlanAccessTests(unittest.TestCase):
+    def setUp(self):
+        frappe.session.user = "exec@ecentric.vn"
+        self.saved_roles = set(frappe._roles)
+        frappe._roles = {"KOC BD Executive"}
+
+    def tearDown(self):
+        frappe._roles = self.saved_roles
+        frappe.session.user = "bd@ecentric.vn"
+
+    def test_caller_without_segment_create_gets_friendly_message(self):
+        calls = [lambda: api.koc_plan_start("KCP-1", "GMV", 1000000),
+                 lambda: api.koc_plan_more("SEG-1"),
+                 lambda: api.koc_plan_recount("SEG-1", "s1", "{}"),
+                 lambda: api.koc_plan_add_audience("SEG-1", "X"),
+                 lambda: api.koc_plan_save("SEG-1", "L", "{}")]
+        with mock.patch.object(frappe, "has_permission", return_value=False, create=True):
+            for call in calls:
+                with self.assertRaisesRegex(frappe.PermissionError, "access to AI suggestions"):
+                    call()
+
+    def test_probe_reports_availability(self):
+        with mock.patch.object(frappe, "has_permission", return_value=False, create=True):
+            self.assertEqual(api.koc_plan_access(), {"available": False})
+        with mock.patch.object(frappe, "has_permission", return_value=True, create=True) as hp:
+            self.assertEqual(api.koc_plan_access(), {"available": True})
+        self.assertEqual(hp.call_args[0][:2], ("KOC Segment", "create"))
+
+    def test_permitted_caller_reaches_the_planner(self):
+        with mock.patch.object(frappe, "has_permission", return_value=True, create=True), \
+                mock.patch.object(planner, "start_more", return_value={"ok": 1}) as sm:
+            self.assertEqual(api.koc_plan_more("SEG-1"), {"ok": 1})
+        sm.assert_called_once()
+
+
 class ListAudiencesDraftTests(unittest.TestCase):
     def test_list_audiences_hides_draft_ai_plans_only(self):
         frappe.session.user = "bd@ecentric.vn"
@@ -494,7 +547,8 @@ class ListAudiencesDraftTests(unittest.TestCase):
         with mock.patch.object(frappe, "get_all", side_effect=get_all, create=True):
             api.list_audiences()
         drafts_call = calls[0]
-        self.assertEqual(drafts_call["filters"], {"status": "Draft", "segment_type": "AI Curated List"})
+        self.assertEqual(drafts_call["filters"], {"status": "Draft", "segment_type": "AI Curated List",
+                                                  "ai_plan_json": ["is", "set"]})
         main = calls[1]
         self.assertEqual(main["filters"]["name"], ["not in", ["PLAN-1", "PLAN-2"]])
 

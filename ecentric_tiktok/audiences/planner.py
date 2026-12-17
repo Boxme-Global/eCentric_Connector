@@ -591,6 +591,7 @@ def start_plan(campaign_name, goal_type, goal_value, note, overrides, user):
             "primary_category": _get(campaign, "primary_category"),
             "ai_plan_json": json.dumps(plan, default=str, separators=(",", ":")),
         })
+        doc.flags.ignore_permlevel_for_fields = ["ai_plan_json"]  # permlevel-1 field, written only by this code
         doc.insert()
         frappe.db.commit()
         _cache_set(_user_lock_key(campaign_name, user), doc.name, LOCK_TTL)
@@ -633,13 +634,20 @@ def _set_stage(plan_id, plan, stage, user):
         _cache_set(_user_lock_key(plan["campaign"], user), plan_id, LOCK_TTL)
 
 
+KEY_MAX = 60  # KOC List Member.micro_segment is Data(64); keep headroom
+
+
 def _unique_key(key, taken):
+    key = str(key)[:KEY_MAX]
     if key not in taken:
         return key
     n = 2
-    while "%s_%d" % (key, n) in taken:
+    while True:
+        suffix = "_%d" % n
+        cand = key[:KEY_MAX - len(suffix)] + suffix
+        if cand not in taken:
+            return cand
         n += 1
-    return "%s_%d" % (key, n)
 
 
 def _build_segment(seg, target, cfg, calib, level_median, coverage):
@@ -953,6 +961,7 @@ def plan_status(plan_id, user):
     row = _load_row(plan_id)
     _assert_plan_access(row, user)
     plan = _loads(row.get("ai_plan_json"))
+    _expire_if_stale(plan_id, plan)  # a dead worker must not leave the browser polling a "running" plan forever
     out = {"plan_id": plan_id, **plan, "candidates": {}}
     if plan.get("constraints"):
         out["constraints"] = public_constraints(plan, _campaign_or_none(plan["campaign"]))

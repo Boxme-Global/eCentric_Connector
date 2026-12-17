@@ -109,7 +109,7 @@ def build_analysis_prompt(ctx, more=None):
     if note:
         user += "\nUser note: " + note
     if more:
-        used = [{"name": _clean_text(u.get("name"), 60), "hard": u.get("hard")} for u in (more.get("used") or [])]
+        used = [{"name": _clean_text(_HANDLE_RE.sub("", str(u.get("name") or "")), 60), "hard": u.get("hard")} for u in (more.get("used") or [])]
         user += (
             "\n\nThe plan still falls short of the goal by about " + str(more.get("gap_vnd")) + " VND. "
             "Propose 1 to 3 NEW segments that differ from these already used segments:\n"

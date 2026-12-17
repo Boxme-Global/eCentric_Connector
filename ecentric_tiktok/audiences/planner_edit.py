@@ -306,11 +306,13 @@ def _apply_selection(plan, ordered, cand_cache, cfg, money):
         return
     goal = plan["goal"]
     figure_tr = tot["nmv"] if goal["type"] == "NMV" else tot["gmv"]
+    # same target as allocate and the UI: goal x (1 + safety margin) from the build-time constants
     goal_tr = to_tr(float(goal["value"]))
+    target_tr = to_tr(float(goal["value"]) * (1 + (cfg.get("safety_margin") or 0.0)))
     plan["totals"] = {"koc": len(ordered), "gmv_tr": tot["gmv"], "nmv_tr": tot["nmv"], "gmv_lo_tr": tot["lo"],
                       "gmv_hi_tr": tot["hi"], "cost_tr": tot["cost"], "commission_tr": tot["comm"],
                       "pct": int(figure_tr / float(goal_tr) * 100 + 0.5) if goal_tr else 0}
-    plan["unmet"] = [] if figure_tr >= goal_tr else ["goal"]
+    plan["unmet"] = [] if figure_tr >= target_tr else ["goal"]
 
 
 def _handles(ids):

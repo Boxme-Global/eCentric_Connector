@@ -67,6 +67,25 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(c["sample_cost"], 150000)
         self.assertEqual(c["related_categories"], ["A", "B", "C"])
 
+    def test_category_row_zero_means_global(self):
+        # Frappe 16 child Float/Percent/Currency are NOT NULL DEFAULT 0: 0.0 (or <0) must mean "use global".
+        rows = [{"category": "BEAUTY", "gmv_factor": 0.0, "accept_factor": 0, "fee_factor": 0.0,
+                 "post_rate_pct": 0.0, "return_rate_pct": 0.0, "commission_pct": 0.0,
+                 "sample_cost": 0.0, "related_categories": ""}]
+        c = fc.effective_config({"fc_sample_cost": 90000}, rows, [], [], "BEAUTY")
+        self.assertEqual(c["g_cat"], 1.0)
+        self.assertEqual(c["a_cat"], 1.0)
+        self.assertEqual(c["fee_cat"], 1.0)
+        self.assertAlmostEqual(c["post_rate"], 0.70)
+        self.assertAlmostEqual(c["return_rate"], 0.15)
+        self.assertAlmostEqual(c["commission"], 0.10)
+        self.assertEqual(c["sample_cost"], 90000)
+
+    def test_channel_factor_zero_means_default(self):
+        c = fc.effective_config({}, [], [], [{"collab_type": "Shoppable Cart",
+                                              "channel_strength": "Live Dominant", "factor": 0.0}], "")
+        self.assertEqual(c["channel_factors"][("Shoppable Cart", "Live Dominant")], 0.5)
+
     def test_child_rows_override_defaults(self):
         c = fc.effective_config({}, [], [{"level": "L5", "fixed_fee": 1_000_000}],
                                 [{"collab_type": "X", "channel_strength": "Y", "factor": 0.2}], "")

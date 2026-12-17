@@ -154,6 +154,7 @@ def _settings():
 _STALE_SQL = (
     "SELECT sg.name FROM `tabKOC Segment` sg "
     "WHERE sg.status = 'Draft' AND sg.segment_type = %s "
+    "AND IFNULL(sg.ai_plan_json,'') != '' "
     "AND sg.modified < DATE_SUB(NOW(), INTERVAL " + str(DRAFT_MAX_AGE_DAYS) + " DAY) "
     "AND NOT EXISTS (SELECT 1 FROM `tabKOC List Member` lm WHERE lm.segment = sg.name) "
     "LIMIT " + str(CLEANUP_BATCH)

@@ -71,6 +71,12 @@ def _num(v):
         return None
 
 
+def _pos(v):
+    """Child-table numbers are NOT NULL DEFAULT 0 in Frappe 16, so <= 0 means 'not set' (use the global value)."""
+    n = _num(v)
+    return n if n is not None and n > 0 and not _blank(v) else None
+
+
 def effective_config(settings, category_rates, level_fees, channel_factors, category):
     """defaults <- non-blank settings <- the category row for `category`."""
     cfg = dict(DEFAULT_CONFIG)
@@ -93,9 +99,8 @@ def effective_config(settings, category_rates, level_fees, channel_factors, cate
         if row.get("level") and v is not None and not _blank(row.get("fixed_fee")):
             cfg["level_fees"][row["level"]] = v
     for row in channel_factors or []:
-        v = _num(row.get("factor"))
-        if row.get("collab_type") and row.get("channel_strength") and v is not None \
-                and not _blank(row.get("factor")):
+        v = _pos(row.get("factor"))
+        if row.get("collab_type") and row.get("channel_strength") and v is not None:
             cfg["channel_factors"][(row["collab_type"], row["channel_strength"])] = v
 
     cfg["related_categories"] = []
@@ -104,13 +109,13 @@ def effective_config(settings, category_rates, level_fees, channel_factors, cate
             if row.get("category") != category:
                 continue
             for src, dst in (("gmv_factor", "g_cat"), ("accept_factor", "a_cat"), ("fee_factor", "fee_cat")):
-                v = _num(row.get(src))
-                if v is not None and not _blank(row.get(src)):
+                v = _pos(row.get(src))
+                if v is not None:
                     cfg[dst] = cfg[dst] * v
             for src, dst, pct in (("post_rate_pct", "post_rate", True), ("return_rate_pct", "return_rate", True),
                                   ("commission_pct", "commission", True), ("sample_cost", "sample_cost", False)):
-                v = _num(row.get(src))
-                if v is not None and not _blank(row.get(src)):
+                v = _pos(row.get(src))
+                if v is not None:
                     cfg[dst] = v / 100.0 if pct else v
             rel = row.get("related_categories") or ""
             if isinstance(rel, str):

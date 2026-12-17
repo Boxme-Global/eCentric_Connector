@@ -31,6 +31,7 @@ def _install_frappe_stub():
     m._ = lambda s: s
     m.whitelist = lambda *a, **kw: (lambda fn: fn)
     m.get_roles = lambda u=None: list(m._roles)
+    m.has_permission = lambda doctype=None, ptype="read", doc=None, user=None, **kw: True
     m.throw = lambda msg, exc=Exception: (_ for _ in ()).throw(exc(msg))
     m.conf = {}
     m.qb = types.SimpleNamespace(DocType=lambda name: f"`tab{name}`")

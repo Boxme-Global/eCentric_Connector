@@ -40,6 +40,7 @@ DEFAULT_CONFIG = {
     "rel_same_brand_gmv": 1.4, "rel_ecentric_client_gmv": 1.2, "rel_ecentric_campaign_gmv": 1.1,
     "rel_same_brand_accept": 2.0, "rel_ecentric_client_accept": 1.5, "rel_ecentric_campaign_accept": 1.3,
     "w_tap_actual": 0.5,
+    "tap_band_narrow": 0.9,
     "band_exact_lo": 0.75, "band_exact_hi": 1.25, "band_range_hi": 2.0,
     "band_missing_lo": 0.5, "band_missing_hi": 1.5,
     "calib_prior_weight": 20,
@@ -166,6 +167,12 @@ def _clamp(x, lo=0.01, hi=0.95):
 
 def forecast_creator(creator, target, cfg, role, rel_tier, tap_actual_per_shop, calib, level_median):
     calib = calib or {}
+    c_gmv = calib.get("gmv") or 1.0
+    c_post = calib.get("post") or 1.0
+    c_accept = ((calib.get("accept") or {}).get(role)) or 1.0
+    window = _num(cfg.get("kalo_window_days"))
+    if not window or window <= 0:
+        window = float(DEFAULT_CONFIG["kalo_window_days"])
     eff = _num(creator.get("effective_gmv")) or 0.0
     med = _num(creator.get("gmv_median")) or 0.0
     shops = _num(creator.get("coop_shops_30d")) or 0
@@ -183,32 +190,40 @@ def forecast_creator(creator, target, cfg, role, rel_tier, tap_actual_per_shop, 
     if tap_actual_per_shop:
         w = cfg["w_tap_actual"]
         base = (1 - w) * base + w * tap_actual_per_shop
-        lo = 1 - (1 - lo) * 0.9
-        hi = 1 + (hi - 1) * 0.9
+        narrow = cfg.get("tap_band_narrow", 0.9)
+        lo = 1 - (1 - lo) * narrow
+        hi = 1 + (hi - 1) * narrow
 
     related = cfg.get("related_categories") or []
     match = category_match(creator, target, related)
-    f_chan = cfg["channel_factors"].get((target.get("collab_type"), creator.get("channel_strength")),
-                                        cfg["channel_default"])
+    if _blank(target.get("collab_type")):
+        f_chan = 1.0  # no collab type declared: neutral
+    else:
+        f_chan = cfg["channel_factors"].get((target.get("collab_type"), creator.get("channel_strength")),
+                                            cfg["channel_default"])
     tier = rel_tier if rel_tier in ("same_brand", "ecentric_client", "ecentric_campaign") else None
     f_rel_gmv = cfg["rel_%s_gmv" % tier] if tier else 1.0
     f_rel_acc = cfg["rel_%s_accept" % tier] if tier else 1.0
 
-    days = _num(target.get("days")) or cfg["kalo_window_days"]
-    mid = (base * (days / float(cfg["kalo_window_days"]))
+    days = _num(target.get("days")) or window
+    mid = (base * (days / window)
            * cfg["cat_" + match] * f_chan
            * price_factor(cfg, target.get("price_band"), creator.get("buyer_price_band"))
-           * f_rel_gmv * cfg["g_cat"] * calib.get("gmv", 1.0))
+           * f_rel_gmv * cfg["g_cat"] * c_gmv)
 
     contact = cfg["contact_factor"] if (creator.get("has_zalo") or creator.get("has_email")) else 1.0
     p_accept = _clamp(cfg["accept_" + role.lower()] * cfg["a_cat"] * f_rel_acc * contact
-                      * (calib.get("accept") or {}).get(role, 1.0))
-    p_post = _clamp(cfg["post_rate"] * calib.get("post", 1.0))
+                      * c_accept)
+    p_post = _clamp(cfg["post_rate"] * c_post)
 
     level_fee = cfg["level_fees"].get(creator.get("creator_level"), 0.0) * cfg["fee_cat"]
     cap = target.get("max_single_koc_fee_cap")
     if cap:
         level_fee = min(level_fee, cap)
+    commission_pct = cfg["commission"]
+    tap_pct = _num(target.get("max_tap_commission_pct"))
+    if tap_pct and tap_pct > 0:
+        commission_pct = tap_pct / 100.0
     fee_cost = p_accept * p_post * level_fee
     return {
         "gmv_lo": mid * lo, "gmv_mid": mid, "gmv_hi": mid * hi,
@@ -216,12 +231,14 @@ def forecast_creator(creator, target, cfg, role, rel_tier, tap_actual_per_shop, 
         "exp_gmv": mid * p_accept * p_post,
         "cost": p_accept * cfg["sample_cost"] + fee_cost,
         "fee_cost": fee_cost,  # fixed-fee part only (used for cast_budget)
-        "commission": p_accept * p_post * mid * cfg["commission"],
+        "commission": p_accept * p_post * mid * commission_pct,
         "data_quality": quality,
     }
 
 
 def shrink_rate(successes, n, prior, k):
+    if n + k <= 0:
+        return prior
     return (successes + prior * k) / float(n + k)
 
 
@@ -233,8 +250,14 @@ def allocate(segments, goal_vnd, goal_type, cfg, constraints):
     constraints = constraints or {}
     budget = constraints.get("budget")
     cast_budget = constraints.get("cast_budget")
+    if budget is not None and budget <= 0:
+        budget = None
+    if cast_budget is not None and cast_budget <= 0:
+        cast_budget = None
     min_posting = constraints.get("min_posting")
-    ret = constraints.get("return_rate", cfg.get("return_rate", 0.0))
+    ret = constraints.get("return_rate")
+    if ret is None:
+        ret = cfg.get("return_rate", 0.0)
     nmv_factor = (1 - ret) if goal_type == "NMV" else 1.0
     target_goal = goal_vnd * (1 + cfg["safety_margin"])
 
@@ -251,7 +274,7 @@ def allocate(segments, goal_vnd, goal_type, cfg, constraints):
     prepared.sort(key=lambda t: (-t[2], t[0].get("order", 0)))
 
     picks = {s["key"]: [] for s in segments}
-    acc = {s["key"]: {"gmv": 0.0, "lo": 0.0, "hi": 0.0, "cost": 0.0, "comm": 0.0} for s in segments}
+    acc = {s["key"]: {"gmv": 0.0, "lo": 0.0, "hi": 0.0, "cost": 0.0, "comm": 0.0, "nmv": 0.0} for s in segments}
     seen = set()
     state = {"gmv": 0.0, "posting": 0.0, "cost": 0.0, "fee": 0.0}
     unmet = []
@@ -289,6 +312,7 @@ def allocate(segments, goal_vnd, goal_type, cfg, constraints):
             state["fee"] += f.get("fee_cost", 0.0)
             a = acc[key]
             a["gmv"] += f["exp_gmv"]
+            a["nmv"] += f["exp_gmv"] * (1 - ret)
             a["lo"] += f["gmv_lo"] * pp
             a["hi"] += f["gmv_hi"] * pp
             a["cost"] += f["cost"]
@@ -303,23 +327,26 @@ def allocate(segments, goal_vnd, goal_type, cfg, constraints):
         if min_posting and state["posting"] < min_posting:
             unmet.append("min_posting")
         if not blocked:
-            unmet.append("pool")
+            leftover = any(c["creator"] not in seen for sg in segments for c in sg["candidates"])
+            unmet.append("take_cap" if leftover else "pool")
 
     seg_totals = {}
     t = {"gmv_lo_tr": 0, "gmv_hi_tr": 0, "commission_tr": 0}
     for key, a in acc.items():
-        seg_totals[key] = {"koc": len(picks[key]), "gmv_tr": to_tr(a["gmv"]), "cost_tr": to_tr(a["cost"])}
+        seg_totals[key] = {"koc": len(picks[key]), "gmv_tr": to_tr(a["gmv"]), "nmv_tr": to_tr(a["nmv"]), "cost_tr": to_tr(a["cost"])}
         t["gmv_lo_tr"] += to_tr(a["lo"])
         t["gmv_hi_tr"] += to_tr(a["hi"])
         t["commission_tr"] += to_tr(a["comm"])
     gmv_tr = sum(v["gmv_tr"] for v in seg_totals.values())
+    nmv_tr = sum(v["nmv_tr"] for v in seg_totals.values())
+    figure_tr = nmv_tr if goal_type == "NMV" else gmv_tr
     goal_tr = to_tr(goal_vnd)
     totals = {
         "koc": sum(v["koc"] for v in seg_totals.values()),
-        "gmv_tr": gmv_tr,
+        "gmv_tr": gmv_tr, "nmv_tr": nmv_tr,
         "gmv_lo_tr": t["gmv_lo_tr"], "gmv_hi_tr": t["gmv_hi_tr"],
         "cost_tr": sum(v["cost_tr"] for v in seg_totals.values()),
         "commission_tr": t["commission_tr"],
-        "pct": int(gmv_tr * nmv_factor / goal_tr * 100 + 0.5) if goal_tr else 0,
+        "pct": int(figure_tr / float(goal_tr) * 100 + 0.5) if goal_tr else 0,
     }
     return {"picks": picks, "seg_totals": seg_totals, "totals": totals, "unmet": unmet}

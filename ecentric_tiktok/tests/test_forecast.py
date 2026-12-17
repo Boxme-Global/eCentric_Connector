@@ -224,7 +224,8 @@ class TestAllocate(unittest.TestCase):
         r = fc.allocate([s], 1e12, "GMV", cfg(), cons)
         self.assertIn("budget", r["unmet"])
         self.assertEqual(r["picks"]["A"], ["a", "b"])
-        self.assertLessEqual(800_000, 1_000_000)
+        picked = {c["creator"]: c["f"]["cost"] for c in s["candidates"]}
+        self.assertLessEqual(sum(picked[n] for n in r["picks"]["A"]), 1_000_000)
 
     def test_allocate_stops_on_cast_budget(self):
         s = seg("A", [cand("a", 1e6, cost=1, fee=600_000), cand("b", 1e6, cost=1, fee=600_000)])
@@ -243,7 +244,8 @@ class TestAllocate(unittest.TestCase):
         r = fc.allocate([s], 1.0, "GMV", cfg(), dict(CONS, min_posting=5))
         self.assertEqual(r["picks"]["A"], ["a", "b"])
         self.assertIn("min_posting", r["unmet"])
-        self.assertNotIn("goal", r["unmet"])
+        self.assertIn("take_cap", r["unmet"])
+        self.assertNotIn("pool", r["unmet"])
 
     def test_totals_equal_sum_of_rounded_parts(self):
         a = seg("A", [cand("a", 1_200_000), cand("b", 1_200_000)], order=0)
@@ -262,6 +264,57 @@ class TestAllocate(unittest.TestCase):
         # GMV: 12M/4M=3 picks; NMV: 3.4M each -> 12/3.4 -> 4 picks
         self.assertEqual(len(gmv["picks"]["A"]), 3)
         self.assertEqual(len(nmv["picks"]["A"]), 4)
+
+    def test_take_cap_vs_pool_with_unreachable_goal(self):
+        s = seg("A", [cand(str(i), 1e5) for i in range(8)], take_cap=2)
+        r = fc.allocate([s], 1e12, "GMV", cfg(), CONS)
+        self.assertEqual(r["unmet"], ["goal", "take_cap"])
+
+    def test_nmv_totals_and_pct(self):
+        s = seg("A", [cand(n, 4_000_000) for n in "abcdef"])
+        r = fc.allocate([s], 10_000_000, "NMV", cfg(), CONS)
+        self.assertEqual(r["totals"]["gmv_tr"], 16)
+        self.assertEqual(r["totals"]["nmv_tr"], 14)   # 4 * 3.4M = 13.6M
+        self.assertEqual(r["totals"]["nmv_tr"], sum(v["nmv_tr"] for v in r["seg_totals"].values()))
+        self.assertEqual(r["totals"]["pct"], round(14 / 10 * 100))
+        g = fc.allocate([s], 10_000_000, "GMV", cfg(), CONS)
+        self.assertEqual(g["totals"]["pct"], round(g["totals"]["gmv_tr"] / 10 * 100))
+
+    def test_zero_budgets_mean_no_limit_and_none_return_rate(self):
+        s = seg("A", [cand("a", 4e6, cost=1e6, fee=1e6)])
+        r = fc.allocate([s], 1e6, "NMV", cfg(), {"budget": 0, "cast_budget": 0, "min_posting": None, "return_rate": None})
+        self.assertEqual(r["picks"]["A"], ["a"])
+        self.assertEqual(r["unmet"], [])
+
+
+class TestSafeInputsAndCommission(unittest.TestCase):
+    def test_max_tap_commission_overrides(self):
+        f = fcst(t=target(max_tap_commission_pct=20))
+        self.assertAlmostEqual(f["commission"], 0.3 * 0.7 * 10_000_000 * 0.20)
+        f = fcst(t=target(max_tap_commission_pct=0))
+        self.assertAlmostEqual(f["commission"], 0.3 * 0.7 * 10_000_000 * 0.10)
+
+    def test_tap_band_narrow_from_config(self):
+        c = cfg()
+        c["tap_band_narrow"] = 0.5
+        f = fcst(tap=10_000_000, config=c)
+        self.assertAlmostEqual(f["gmv_lo"], f["gmv_mid"] * 0.875)
+
+    def test_bad_window_and_none_calib(self):
+        c = cfg()
+        c["kalo_window_days"] = 0
+        f = fcst(config=c, calib={"gmv": None, "post": None, "accept": {"Conversion": None}})
+        self.assertAlmostEqual(f["gmv_mid"], 10_000_000)
+        self.assertAlmostEqual(f["p_accept"], 0.30)
+
+    def test_blank_collab_type_neutral_but_missing_pair_default(self):
+        f = fcst(t=target(collab_type=""))
+        self.assertAlmostEqual(f["gmv_mid"], 10_000_000)
+        f = fcst(t=target(collab_type="Unknown Type"))
+        self.assertAlmostEqual(f["gmv_mid"], 3_000_000)
+
+    def test_shrink_rate_zero_denominator(self):
+        self.assertEqual(fc.shrink_rate(0, 0, 0.3, 0), 0.3)
 
 
 if __name__ == "__main__":

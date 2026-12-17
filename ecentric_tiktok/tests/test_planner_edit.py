@@ -552,6 +552,22 @@ class ListAudiencesDraftTests(unittest.TestCase):
         main = calls[1]
         self.assertEqual(main["filters"]["name"], ["not in", ["PLAN-1", "PLAN-2"]])
 
+    def test_field_catalog_lists_exclude_draft_ai_plans(self):
+        frappe.session.user = "bd@ecentric.vn"
+        calls = []
+
+        def get_all(doctype, **kw):
+            calls.append((doctype, kw))
+            if kw.get("pluck") == "name":
+                return ["PLAN-1"]
+            return []
+
+        with mock.patch.object(frappe, "get_all", side_effect=get_all, create=True), \
+                mock.patch.object(api, "serialize_field_catalog_for_ui", return_value={}):
+            api.get_field_catalog("KOC")
+        lists = [kw for d, kw in calls if d == "KOC Segment" and kw.get("filters", {}).get("audience_mode") == "List"]
+        self.assertEqual(lists[0]["filters"]["name"], ["not in", ["PLAN-1"]])
+
     def test_list_audiences_without_drafts_adds_no_name_filter(self):
         frappe.session.user = "bd@ecentric.vn"
         calls = []

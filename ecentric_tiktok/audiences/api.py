@@ -161,9 +161,13 @@ def get_field_catalog(entity_type="KOC"):
         order_by="creator_count desc",
         limit=100,
     )
+    list_filters = {"audience_mode": "List", "entity_type": entity_type}
+    draft_plans = _ai_plan_draft_names()  # unfinished AI plans are not pickable lists
+    if draft_plans:
+        list_filters["name"] = ["not in", draft_plans]
     lists = frappe.get_all(
         "KOC Segment",
-        filters={"audience_mode": "List", "entity_type": entity_type},
+        filters=list_filters,
         fields=["name", "segment_name", "cached_count"],
         order_by="modified desc",
         limit=100,
@@ -408,15 +412,19 @@ def get_creator_detail(name):
     }
 
 
+def _ai_plan_draft_names():
+    """In-progress AI plans: Draft + AI Curated List + ai_plan_json set. Hand-made Draft lists have no plan JSON."""
+    return frappe.get_all("KOC Segment", filters={"status": "Draft", "segment_type": "AI Curated List",
+                                                  "ai_plan_json": ["is", "set"]}, pluck="name") or []
+
+
 @frappe.whitelist()
 def list_audiences(tab="all", entity_type="", q=""):
     """List Segments & Lists using cached_count (zero per-row COUNT(*)), plus starred sidebar shortcuts."""
     _assert_internal_ops_user()
     filters = {}
     # In-progress AI plans (Draft AI Curated List) are working state, not audiences; ordinary drafts stay visible.
-    draft_plans = frappe.get_all("KOC Segment", filters={"status": "Draft", "segment_type": "AI Curated List",
-                                          "ai_plan_json": ["is", "set"]},
-                                 pluck="name") or []
+    draft_plans = _ai_plan_draft_names()
     if draft_plans:
         filters["name"] = ["not in", draft_plans]
     if tab == "segments":

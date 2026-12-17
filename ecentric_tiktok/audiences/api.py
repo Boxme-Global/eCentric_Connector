@@ -1095,3 +1095,35 @@ def ensure_indexes():
     from ..patches.v1_audiences_indexes import execute
     execute()
     return {"status": "ok"}
+
+
+@frappe.whitelist()
+def koc_plan_start(campaign_name, goal_type="GMV", goal_value=0, note="", overrides_json=""):
+    """Start the async AI KOC plan job for a campaign (one active job per user and campaign)."""
+    user = _assert_ops_write_user()
+    from . import planner
+    overrides = {}
+    if overrides_json:
+        try:
+            overrides = json.loads(overrides_json)
+        except ValueError:
+            frappe.throw(frappe._("Overrides must be valid JSON."))
+        if not isinstance(overrides, dict):
+            frappe.throw(frappe._("Overrides must be a JSON object."))
+    return planner.start_plan(campaign_name, goal_type, goal_value, note, overrides, user)
+
+
+@frappe.whitelist()
+def koc_plan_status(plan_id):
+    """Poll a plan: status/stage, plan JSON and the trimmed ranked candidates once done."""
+    user = _assert_internal_ops_user()
+    from . import planner
+    return planner.plan_status(plan_id, user)
+
+
+@frappe.whitelist()
+def koc_plan_more(plan_id):
+    """Ask the AI for additional segments to close the remaining gap (async job)."""
+    user = _assert_ops_write_user()
+    from . import planner
+    return planner.start_more(plan_id, user)

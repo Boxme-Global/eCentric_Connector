@@ -604,6 +604,38 @@ class PlanOrchestrationTests(unittest.TestCase):
         cached = frappe.cache().store["ec_plan:cand:" + pid]
         self.assertEqual({c["creator"] for c in cached["list_vip"]}, {"M1", "M2"})
 
+    def _perm_campaign(self, allowed, **extra):
+        class _PermDoc(_Doc):
+            def has_permlevel_access_to(self_, fieldname, df=None, permission_type="read"):
+                return allowed
+
+        self.campaign = _PermDoc({**self.campaign, **extra})
+
+    def test_constraints_stored_and_cast_budget_masked_for_caller_without_permlevel1(self):
+        self._perm_campaign(False, budget=80_000_000, max_cast_buying_budget=5_000_000, target_creators=10)
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        self.assertEqual(self._plan(pid)["constraints"],
+                         {"budget": 80_000_000, "min_posting": 10, "cast_budget": 5_000_000})  # raw kept for server
+        st = planner.plan_status(pid, "bd@ecentric.vn")
+        self.assertEqual(st["constraints"], {"budget": 80_000_000, "min_posting": 10, "cast_budget": None,
+                                             "cast_budget_hidden": True})
+
+    def test_constraints_cast_budget_visible_with_permlevel1(self):
+        self._perm_campaign(True, budget=0, max_cast_buying_budget=5_000_000)
+        pid = self._start(goal=15_000_000)["plan_id"]
+        self._run_job(pid)
+        c = planner.plan_status(pid, "bd@ecentric.vn")["constraints"]
+        self.assertEqual(c, {"budget": None, "min_posting": None, "cast_budget": 5_000_000})
+        self.assertNotIn("cast_budget_hidden", c)
+
+    def test_constraints_reflect_budget_override(self):
+        self._perm_campaign(True, budget=80_000_000)
+        frappe.session.user = "bd@ecentric.vn"
+        pid = planner.start_plan("KCP-1", "GMV", 15_000_000, "", {"budget": 30_000_000}, "bd@ecentric.vn")["plan_id"]
+        self._run_job(pid)
+        self.assertEqual(planner.plan_status(pid, "bd@ecentric.vn")["constraints"]["budget"], 30_000_000)
+
     # --- status
     def test_plan_status_returns_trimmed_candidates(self):
         pid = self._start(goal=15_000_000)["plan_id"]

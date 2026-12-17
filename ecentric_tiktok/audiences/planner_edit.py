@@ -26,6 +26,7 @@ from .planner import (
     _hash,
     build_list_segment,
     list_where,
+    public_constraints,
     snapshot_config,
     _load_row,
     _loads,
@@ -108,7 +109,7 @@ def _commit(plan_id, plan, segments, cand_cache, env):
     _save_plan(plan_id, plan)
 
 
-def _result(plan, key, cand_cache):
+def _result(plan, key, cand_cache, campaign):
     seg = _find(plan, key)
     picks = plan.get("picks") or {}
     picked = {cid for ids in picks.values() for cid in ids}
@@ -116,7 +117,7 @@ def _result(plan, key, cand_cache):
     return {"segment": seg,
             "candidates": [_trim_candidate(c, money) for c in _capped(cand_cache.get(key, []), seg.get("take"), picked)],
             "segments": plan["segments"], "totals": plan.get("totals") or {}, "unmet": plan.get("unmet") or [],
-            "picks": picks}
+            "picks": picks, "constraints": public_constraints(plan, campaign)}
 
 
 def _validated(definition, coverage, soft):
@@ -158,7 +159,7 @@ def recount_segment(plan_id, seg_key, definition, user):
         cand_cache[seg_key] = cands
         segments = [{**old, **item} if s["key"] == seg_key else copy.deepcopy(s) for s in plan["segments"]]
         _commit(plan_id, plan, segments, cand_cache, env)
-        return _result(plan, seg_key, cand_cache)
+        return _result(plan, seg_key, cand_cache, env["campaign"])
 
 
 # ---------------------------------------------------------------- add audience
@@ -208,7 +209,7 @@ def add_audience(plan_id, segment_name, user):
         cand_cache[key] = cands[:MAX_CACHED_PER_SEGMENT]
         segments = [copy.deepcopy(s) for s in segments] + [item]
         _commit(plan_id, plan, segments, cand_cache, env)
-        return _result(plan, key, cand_cache)
+        return _result(plan, key, cand_cache, env["campaign"])
 
 
 # ---------------------------------------------------------------- detail

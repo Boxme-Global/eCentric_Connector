@@ -688,6 +688,8 @@ def _finalize(plan, segments, cand_cache, cfg, campaign, forecast_available):
     budget = budget or None
     cast = _num(_get(campaign, "max_cast_buying_budget")) or None
     min_posting = _num(_get(campaign, "target_creators")) or None
+    plan["constraints"] = {"budget": budget, "min_posting": int(min_posting) if min_posting else None,
+                           "cast_budget": cast}  # raw: masked per caller by public_constraints()
     segments = [{k: v for k, v in s.items() if k not in ("selected", "gmv", "nmv_tr", "cost")} for s in segments]
     live = [s for s in segments if s["enabled"]]
     picks = {s["key"]: [] for s in segments}
@@ -862,11 +864,30 @@ def _capped(cands, take, picked):
     return ranked[:cap] + [c for c in ranked[cap:] if c["creator"] in picked]
 
 
+def _can_read_cast_budget(campaign):
+    """max_cast_buying_budget is permlevel 1: only callers with read access at that level may see its value."""
+    try:
+        return bool(campaign.has_permlevel_access_to("max_cast_buying_budget", permission_type="read"))
+    except Exception:
+        return False
+
+
+def public_constraints(plan, campaign):
+    """Allocation constraints for the client; cast_budget is nulled (and flagged) for callers without permlevel 1."""
+    out = dict(plan.get("constraints") or {})
+    if out.get("cast_budget") is not None and not _can_read_cast_budget(campaign):
+        out["cast_budget"] = None
+        out["cast_budget_hidden"] = True
+    return out
+
+
 def plan_status(plan_id, user):
     row = _load_row(plan_id)
     _assert_plan_access(row, user)
     plan = _loads(row.get("ai_plan_json"))
     out = {"plan_id": plan_id, **plan, "candidates": {}}
+    if plan.get("constraints"):
+        out["constraints"] = public_constraints(plan, frappe.get_doc("KOC Campaign", plan["campaign"]))
     if plan.get("status") == "done":
         cached = _cache_get("ec_plan:cand:" + plan_id)
         money = plan.get("forecast_available", True)

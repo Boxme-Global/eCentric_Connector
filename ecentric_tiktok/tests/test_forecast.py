@@ -7,6 +7,7 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from ecentric_tiktok.audiences import forecast as fc  # noqa: E402
+from ecentric_tiktok.audiences import calibration as cal  # noqa: E402
 
 
 def cfg():
@@ -319,3 +320,73 @@ class TestSafeInputsAndCommission(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _mrows(n_acc, n_ref, cat="Beauty", role="Conversion", posted=0, pred=None, res=None):
+    rows = []
+    for i in range(n_acc):
+        rows.append({"category": cat, "role": role, "stage": "Content Live" if i < posted else "Agreed",
+                     "predicted_gmv": pred, "result_gmv": res})
+    for _ in range(n_ref):
+        rows.append({"category": cat, "role": role, "stage": "No Response", "predicted_gmv": None, "result_gmv": None})
+    return rows
+
+
+class CalibrationTests(unittest.TestCase):
+    cfg = dict(fc.DEFAULT_CONFIG, accept_conversion=0.30, calib_prior_weight=20)
+
+    def test_calibration_without_history_is_neutral(self):
+        out = cal.compute_calibration([], self.cfg)
+        self.assertEqual(out, {"accept": {}, "post": {}, "gmv": {}, "n": {}})
+        flat = cal.calib_for_category(out, "Beauty")
+        self.assertEqual(flat, {"accept": {"Hero": 1.0, "Conversion": 1.0, "Seeding": 1.0}, "post": 1.0, "gmv": 1.0})
+
+    def test_calibration_moves_toward_history(self):
+        out = cal.compute_calibration(_mrows(20, 20), self.cfg)
+        self.assertAlmostEqual(out["accept"]["Beauty"]["Conversion"], ((20 + 6) / 60.0) / 0.30)
+        self.assertEqual(out["n"]["Beauty"], 40)
+
+    def test_pending_and_early_stages_do_not_count(self):
+        rows = _mrows(20, 20) + [{"category": "Beauty", "role": "Conversion", "stage": s,
+                                  "predicted_gmv": None, "result_gmv": None}
+                                 for s in ("Contacted", "Negotiating", "Brand Reviewing", "Identified")]
+        out = cal.compute_calibration(rows, self.cfg)
+        self.assertEqual(out["n"]["Beauty"], 40)
+
+    def test_post_rate_among_accepted(self):
+        out = cal.compute_calibration(_mrows(10, 0, posted=10), self.cfg)
+        prior = self.cfg["post_rate"]
+        self.assertAlmostEqual(out["post"]["Beauty"], ((10 + prior * 20) / 30.0) / prior)
+
+    def test_calibration_gmv_ratio_clamped(self):
+        out = cal.compute_calibration(_mrows(20, 0, pred=100.0, res=1000.0), self.cfg)
+        # ratio 10 -> clamp 3 -> blend with weight n/(n+k) = 20/40
+        self.assertAlmostEqual(out["gmv"]["Beauty"], 1.0 + (3.0 - 1.0) * 0.5)
+
+    def test_gmv_ratio_uses_median_and_needs_both_numbers(self):
+        rows = _mrows(3, 0, pred=100.0, res=100.0)
+        rows[0]["result_gmv"] = 0
+        rows += [{"category": "Beauty", "role": "Conversion", "stage": "Completed",
+                  "predicted_gmv": 100.0, "result_gmv": 200.0}]
+        out = cal.compute_calibration(rows, self.cfg)
+        # ratios [1, 1, 2] -> median 1
+        self.assertAlmostEqual(out["gmv"]["Beauty"], 1.0)
+
+    def test_categories_and_roles_are_separate_and_roleless_skip_accept(self):
+        rows = _mrows(5, 5, cat="Beauty", role="Hero") + _mrows(5, 5, cat="Food", role=None)
+        out = cal.compute_calibration(rows, self.cfg)
+        self.assertIn("Hero", out["accept"]["Beauty"])
+        self.assertNotIn("Beauty", out["accept"].get("Food", {}))
+        self.assertEqual(out["accept"].get("Food", {}), {})
+        self.assertIn("Food", out["post"])
+
+    def test_cfg_for_supplies_per_category_prior(self):
+        cfg_for = lambda cat: dict(self.cfg, accept_conversion=0.5 if cat == "Food" else 0.3)
+        rows = _mrows(20, 20, cat="Food")
+        out = cal.compute_calibration(rows, self.cfg, cfg_for=cfg_for)
+        self.assertAlmostEqual(out["accept"]["Food"]["Conversion"], ((20 + 10) / 60.0) / 0.5)
+
+    def test_role_from_fit_bucket(self):
+        self.assertEqual(cal.ROLE_BY_BUCKET["Hero Anchor"], "Hero")
+        self.assertEqual(cal.ROLE_BY_BUCKET["Conversion Core"], "Conversion")
+        self.assertEqual(cal.ROLE_BY_BUCKET["Scale Seeding"], "Seeding")

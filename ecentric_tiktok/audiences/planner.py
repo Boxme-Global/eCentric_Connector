@@ -12,6 +12,7 @@ import re
 
 import frappe
 
+from .calibration import calib_for_category
 from .compiler import SegmentDefinitionError, compile_segment_where
 from .forecast import (
     DEFAULT_CONFIG,
@@ -267,17 +268,13 @@ def _level_median(category_group):
     return out
 
 
-def _default_calib():
-    return {"gmv": 1.0, "post": 1.0, "accept": {"Hero": 1.0, "Conversion": 1.0, "Seeding": 1.0}}
-
-
 def load_forecast_inputs(campaign_doc):
     """Return (effective_cfg, calib, level_median) for the campaign's category."""
     settings = _settings_dict()
     cat = _get(campaign_doc, "primary_category", "") or ""
     cfg = effective_config(settings, settings.get("fc_category_rates"), settings.get("fc_level_fees"),
                            settings.get("fc_channel_factors"), cat)
-    calib = _cache_get("ec_plan:calib") or _default_calib()
+    calib = calib_for_category(_cache_get("ec_plan:calib"), cat)
     return cfg, calib, _level_median(_category_group(cat))
 
 

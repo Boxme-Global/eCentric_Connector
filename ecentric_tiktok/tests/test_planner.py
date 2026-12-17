@@ -11,6 +11,9 @@ _install_frappe_stub()
 from ecentric_tiktok.audiences import ai  # noqa: E402
 from ecentric_tiktok.audiences.ai import AIGuardrailStore  # noqa: E402
 from ecentric_tiktok.audiences import planner_ai  # noqa: E402
+from ecentric_tiktok.audiences import calibration as cal  # noqa: E402
+from ecentric_tiktok.audiences import planner  # noqa: E402
+import frappe  # noqa: E402
 import json  # noqa: E402
 import urllib.error  # noqa: E402
 
@@ -791,3 +794,67 @@ class PlanOrchestrationTests(unittest.TestCase):
         src = inspect.getsource(api)
         for name in ("koc_plan_start", "koc_plan_more"):
             self.assertIn('@frappe.whitelist(methods=["POST"])\ndef %s(' % name, src)
+
+
+class CalibrationWiringTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = (planner._settings_dict, planner._level_median, planner._category_group)
+        planner._settings_dict = lambda: {}
+        planner._level_median = lambda g: {}
+        planner._category_group = lambda c: ""
+
+    def tearDown(self):
+        planner._settings_dict, planner._level_median, planner._category_group = self._saved
+        frappe.cache().store.pop("ec_plan:calib", None)
+
+    def test_planner_selects_campaign_category_entry(self):
+        frappe.cache().set_value("ec_plan:calib", {
+            "accept": {"Beauty": {"Hero": 1.2}}, "post": {"Beauty": 0.8}, "gmv": {"Beauty": 0.5}, "n": {"Beauty": 40}})
+        _cfg, calib, _lm = planner.load_forecast_inputs({"primary_category": "Beauty"})
+        self.assertEqual(calib["gmv"], 0.5)
+        self.assertEqual(calib["post"], 0.8)
+        self.assertEqual(calib["accept"]["Hero"], 1.2)
+        self.assertEqual(calib["accept"]["Seeding"], 1.0)
+        _cfg, calib, _lm = planner.load_forecast_inputs({"primary_category": "Food"})
+        self.assertEqual(calib, {"gmv": 1.0, "post": 1.0, "accept": {"Hero": 1.0, "Conversion": 1.0, "Seeding": 1.0}})
+
+    def test_planner_without_cache_is_neutral(self):
+        _cfg, calib, _lm = planner.load_forecast_inputs({"primary_category": "Beauty"})
+        self.assertEqual(calib["gmv"], 1.0)
+
+
+class CleanupTests(unittest.TestCase):
+    def test_cleanup_only_deletes_old_empty_ai_drafts(self):
+        calls = {"sql": [], "del": []}
+        saved = (frappe.db.sql, getattr(frappe, "delete_doc", None))
+        frappe.db.sql = lambda q, params=None, **kw: calls["sql"].append((q, params)) or [("SEG-1",), ("SEG-2",)]
+        frappe.delete_doc = lambda dt_, name, **kw: calls["del"].append((dt_, name, kw))
+        try:
+            n = cal.cleanup_stale_plan_drafts()
+        finally:
+            frappe.db.sql = saved[0]
+            if saved[1] is None:
+                del frappe.delete_doc
+            else:
+                frappe.delete_doc = saved[1]
+        self.assertEqual(n, 2)
+        q, params = calls["sql"][0]
+        self.assertIn("status = 'Draft'", q)
+        self.assertIn("segment_type = %s", q)
+        self.assertIn("NOT EXISTS", q)
+        self.assertIn("KOC List Member", q)
+        self.assertIn("INTERVAL 7 DAY", q)
+        self.assertIn("AI Curated List", params)
+        self.assertEqual([d[1] for d in calls["del"]], ["SEG-1", "SEG-2"])
+        self.assertTrue(all(d[2].get("force") and d[2].get("ignore_permissions") for d in calls["del"]))
+
+    def test_refresh_failure_keeps_previous_cache(self):
+        frappe.cache().set_value("ec_plan:calib", {"gmv": {"A": 2.0}})
+        saved = frappe.db.sql
+        frappe.db.sql = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom"))
+        frappe.log_error = lambda **kw: None
+        try:
+            cal.refresh_forecast_calibration()
+        finally:
+            frappe.db.sql = saved
+        self.assertEqual(frappe.cache().get_value("ec_plan:calib"), {"gmv": {"A": 2.0}})

@@ -22,7 +22,7 @@ from .forecast import (
     forecast_creator,
     relationship_tier,
 )
-from .planner_ai import _group_coverage, _more_dedupe_key, priority_segments, run_ai_plan, sanitize_brief
+from .planner_ai import PRIORITY_APPROACH, _group_coverage, _more_dedupe_key, priority_segments, run_ai_plan, sanitize_brief
 from .registry import SEGMENT_FIELDS, get_field_spec
 from .scorer import score_creator_fit
 
@@ -873,8 +873,10 @@ def _run(plan_id, user, mode, plan, campaign, state):
     new_segments = list(result["segments"])
     if mode != "more":
         # Rule-based priority tiers always lead the plan; when the AI failed they replace the generic template.
-        ai_segs = [] if (result.get("engine") or {}).get("fallback") else new_segments
-        new_segments = priority_segments(target) + ai_segs
+        ai_failed = bool((result.get("engine") or {}).get("fallback"))
+        new_segments = priority_segments(target) + ([] if ai_failed else new_segments)
+        if ai_failed:
+            result = {**result, "approach": [PRIORITY_APPROACH]}
     for seg in new_segments:
         if len(segments) >= MAX_PLAN_SEGMENTS:
             notes.append("Segment limit reached; extra segments were dropped.")

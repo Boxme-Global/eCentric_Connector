@@ -367,6 +367,8 @@ def template_plan(target):
 # eCentric works as an MCN under the Boxme name; creators signed there count as "worked with eCentric".
 ECENTRIC_MCN_NAMES = ("BOXME",)
 PRIORITY_TAKES = {1: 40, 2: 40, 3: 60}
+PRIORITY_APPROACH = ("Rule-based priority: eCentric proven sellers first, then other eCentric partners, "
+                     "then creators who sold similar products.")
 MAX_PRIORITY_PRODUCTS = 10
 
 

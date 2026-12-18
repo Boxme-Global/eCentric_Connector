@@ -559,6 +559,7 @@ class PlanOrchestrationTests(unittest.TestCase):
         self.assertEqual([s["key"] for s in plan["segments"]], ["p1_ecentric_gmv", "p2_ecentric", "p3_market_fit"])
         self.assertTrue(all(s["enabled"] for s in plan["segments"]))
         self.assertTrue(plan["models"]["fallback"])
+        self.assertEqual(plan["approach"], [planner_ai.PRIORITY_APPROACH])
 
     def test_priority_tier_wins_shared_creator_over_higher_potential_ai_segment(self):
         pools = {"p1_ecentric_gmv": [_cand("C1", 1_000_000.0)], "hero": [_cand("C1", 50_000_000.0), _cand("C9", 40_000_000.0)]}

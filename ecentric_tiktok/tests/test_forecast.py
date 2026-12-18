@@ -229,6 +229,14 @@ class TestAllocate(unittest.TestCase):
         r = fc.allocate([s], 1e12, "GMV", cfg(), CONS)
         self.assertEqual(r["picks"]["A"], ["tie", "hi", "low"])
 
+    def test_allocate_priority_tiers_first_then_product_fit_ranking(self):
+        p1 = seg("P1", [dict(cand("cat", 9_000_000, rank=0), prod_rank=1), dict(cand("prod", 1_000_000, rank=3), prod_rank=0)])
+        p1["priority"] = 1
+        ai = seg("AI", [cand("cat", 50_000_000), cand("z", 40_000_000)], order=0)
+        r = fc.allocate([ai, p1], 1e12, "GMV", cfg(), CONS)
+        self.assertEqual(r["picks"]["P1"], ["prod", "cat"])
+        self.assertEqual(r["picks"]["AI"], ["z"])
+
     def test_allocate_stops_at_goal_with_safety_margin(self):
         s = seg("A", [cand("a", 4_000_000), cand("b", 4_000_000), cand("c", 4_000_000), cand("d", 4_000_000)])
         # goal 10M * 1.2 = 12M -> needs 3 picks

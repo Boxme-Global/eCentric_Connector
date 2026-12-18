@@ -22,14 +22,14 @@ from .forecast import (
     forecast_creator,
     relationship_tier,
 )
-from .planner_ai import _group_coverage, _more_dedupe_key, run_ai_plan, sanitize_brief
+from .planner_ai import PRIORITY_APPROACH, _group_coverage, _more_dedupe_key, priority_segments, run_ai_plan, sanitize_brief
 from .registry import SEGMENT_FIELDS, get_field_spec
 from .scorer import score_creator_fit
 
 PLAN_MANAGER_ROLES = {"Administrator", "System Manager", "KOC Manager"}
 GOAL_TYPES = ("GMV", "NMV")
 GOAL_MAX = 1e12
-MAX_PLAN_SEGMENTS = 8
+MAX_PLAN_SEGMENTS = 10  # 3 rule-based priority tiers + up to 6 AI segments + room for added lists
 MAX_CACHED_PER_SEGMENT = 1000
 DAY = 86400
 LOCK_TTL = 420  # job timeout (300) + slack; refreshed on every stage change
@@ -51,6 +51,7 @@ CANDIDATE_COLS = [
     "home_province", "relationship_status", "is_system_blacklisted", "cooldown_industry", "cooldown_until",
 ]
 CAT_RANK = {"primary": 0, "secondary": 1, "related": 2, "group": 3, "other": 4}
+PRIORITY_LAST = 99  # AI / user segments come after the rule-based priority tiers
 POSTED_STAGES = ["Content Live", "Completed"]
 _IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _SOFT_RE = re.compile(r"^\s*([a-z0-9_]+)\s*(>=|<=|!=|=|>|<)\s*(.+?)\s*$")
@@ -155,7 +156,20 @@ def campaign_target(campaign_doc):
         "organization": _get(campaign_doc, "organization", "") or "",
         "max_single_koc_fee_cap": _num(_get(campaign_doc, "max_single_koc_fee_cap")) or None,
         "max_tap_commission_pct": _num(_get(campaign_doc, "max_tap_commission_pct")) or None,
+        "product_ids": _campaign_products(_get(campaign_doc, "name", "")),
     }
+
+
+def _campaign_products(campaign_name):
+    """KOC Product names attached to the campaign (used for 'sold this product' fit)."""
+    if not campaign_name:
+        return []
+    try:
+        rows = frappe.get_all("KOC Campaign Product", filters={"campaign": campaign_name},
+                              fields=["koc_product"], limit=20) or []
+    except Exception:
+        return []
+    return sorted({r.get("koc_product") for r in rows if r.get("koc_product")})
 
 
 def _coverage_fields():
@@ -384,6 +398,19 @@ def _links_by_creator(names, exclude_campaign):
     return links, posted
 
 
+def _product_sellers(names, product_ids):
+    """Creators (of `names`) with TAP sales on any of the campaign's products."""
+    if not product_ids:
+        return set()
+    out = set()
+    for rows in _batched(lambda chunk: frappe.get_all(
+            "KOC Product Creator Link",
+            filters={"creator": ["in", chunk], "tiktok_product": ["in", list(product_ids)], "tap_gmv": [">", 0]},
+            fields=["creator"], limit=2000), names):
+        out.update(r["creator"] for r in rows or [])
+    return out
+
+
 def _tap_per_shop(links, target):
     vals = []
     for l in links or []:
@@ -416,7 +443,9 @@ def segment_pool(defn, target, cfg, role, take_cap, calib, level_median, soft=No
 
 def score_creators(creators, target, cfg, role, calib, level_median, parsed_soft=None):
     """Fit-score and forecast raw KOC Creator rows (shared by segment pools and list pools)."""
-    links, posted = _links_by_creator([c["name"] for c in creators], target.get("campaign") or "")
+    names = [c["name"] for c in creators]
+    links, posted = _links_by_creator(names, target.get("campaign") or "")
+    sellers = _product_sellers(names, target.get("product_ids"))
     related = cfg.get("related_categories") or []
     out = []
     for c in creators:
@@ -430,6 +459,8 @@ def score_creators(creators, target, cfg, role, calib, level_median, parsed_soft
         out.append({
             "creator": c["name"], "fit": min(100.0, round(res["fit_score"] + bonus, 1)), "f": f,
             "same_cat_rank": CAT_RANK[category_match(c, target, related)],
+            # 0 = sold a campaign product or for this brand/shop (product fit beats category fit in priority tiers)
+            "prod_rank": 0 if (c["name"] in sellers or tier == "same_brand") else 1,
             "signals": res["matched_signals"], "nickname": c.get("nickname") or c["name"],
             "level": c.get("creator_level") or "",
         })
@@ -668,6 +699,8 @@ def _build_segment(seg, target, cfg, calib, level_median, coverage):
     if count == 0:
         notes.append("No KOC found for this segment.")
     item = {k: seg.get(k) for k in ("key", "name", "role", "intent", "why", "signals", "soft", "from_template")}
+    if seg.get("priority"):
+        item["priority"] = int(seg["priority"])
     item.update({"hard": defn, "notes": notes, "match": count, "take": take, "enabled": count > 0 and bool(cands)})
     return item, cands[:MAX_CACHED_PER_SEGMENT]
 
@@ -704,7 +737,7 @@ def _finalize(plan, segments, cand_cache, cfg, campaign, forecast_available):
     picks = {s["key"]: [] for s in segments}
     if forecast_available:
         alloc = allocate([{"key": s["key"], "take_cap": s["take"], "candidates": cand_cache[s["key"]],
-                           "order": i} for i, s in enumerate(live)],
+                           "order": i, "priority": s.get("priority")} for i, s in enumerate(live)],
                          float(goal["value"]), goal["type"], cfg,
                          {"budget": budget, "cast_budget": cast, "min_posting": min_posting})
         picks.update(alloc["picks"])
@@ -716,9 +749,14 @@ def _finalize(plan, segments, cand_cache, cfg, campaign, forecast_available):
                       "nmv_tr": st["nmv_tr"], "cost": st["cost_tr"]})
     else:
         seen = set()  # higher-potential segment (then plan order) wins a creator shared by several segments
-        order = sorted(enumerate(live), key=lambda t: (-_potential(t[1], cand_cache[t[1]["key"]]), t[0]))
+        order = sorted(enumerate(live), key=lambda t: (t[1].get("priority") or PRIORITY_LAST,
+                                                       -_potential(t[1], cand_cache[t[1]["key"]]), t[0]))
         for _i, s in order:
-            ranked = sorted(cand_cache[s["key"]], key=lambda c: (-c["fit"], c.get("same_cat_rank", 0)))
+            if s.get("priority"):
+                ranked = sorted(cand_cache[s["key"]], key=lambda c: (c.get("prod_rank", 1), c.get("same_cat_rank", 0),
+                                                                     -c["fit"]))
+            else:
+                ranked = sorted(cand_cache[s["key"]], key=lambda c: (-c["fit"], c.get("same_cat_rank", 0)))
             for c in ranked:
                 if len(picks[s["key"]]) >= s["take"]:
                     break
@@ -832,7 +870,14 @@ def _run(plan_id, user, mode, plan, campaign, state):
     taken = {s["key"] for s in segments}
     used_hard = {_more_dedupe_key(s["hard"]) for s in segments}
     notes = list(result.get("notes") or [])
-    for seg in result["segments"]:
+    new_segments = list(result["segments"])
+    if mode != "more":
+        # Rule-based priority tiers always lead the plan; when the AI failed they replace the generic template.
+        ai_failed = bool((result.get("engine") or {}).get("fallback"))
+        new_segments = priority_segments(target) + ([] if ai_failed else new_segments)
+        if ai_failed:
+            result = {**result, "approach": [PRIORITY_APPROACH]}
+    for seg in new_segments:
         if len(segments) >= MAX_PLAN_SEGMENTS:
             notes.append("Segment limit reached; extra segments were dropped.")
             break

@@ -362,6 +362,69 @@ def template_plan(target):
             "segments": segments, "dropped": [], "fallback": True}
 
 
+# ---------------------------------------------------------------- priority tiers (rule-based, always present)
+
+# eCentric works as an MCN under the Boxme name; creators signed there count as "worked with eCentric".
+ECENTRIC_MCN_NAMES = ("BOXME",)
+PRIORITY_TAKES = {1: 40, 2: 40, 3: 60}
+PRIORITY_APPROACH = ("Rule-based priority: eCentric proven sellers first, then other eCentric partners, "
+                     "then creators who sold similar products.")
+MAX_PRIORITY_PRODUCTS = 10
+
+
+def _fit_group(target):
+    """OR-group 'fits this campaign': sold a campaign product, sold for the brand, same category or category group."""
+    target = target or {}
+    conds = [{"field": "sold_product", "op": "sold_product", "value": p}
+             for p in (target.get("product_ids") or [])[:MAX_PRIORITY_PRODUCTS] if p]
+    if target.get("organization"):
+        conds.append({"field": "sold_for_org", "op": "sold_for_org", "value": target["organization"]})
+    if target.get("category_id"):
+        conds.append({"field": "primary_category_link", "op": "=", "value": target["category_id"]})
+    if target.get("category_group"):
+        conds.append({"field": "category_group", "op": "=", "value": target["category_group"]})
+    return {"conditions": conds} if conds else None
+
+
+def _ecentric_conds():
+    return [{"field": "mcn_name", "op": "=", "value": n} for n in ECENTRIC_MCN_NAMES]
+
+
+def priority_segments(target):
+    """The three rule-based tiers every plan starts with, so a useful KOC set exists even when the AI fails.
+
+    1. Worked with eCentric (TAP or eCentric MCN) with measurable GMV, fitting the product/brand/category.
+    2. Worked with eCentric in any way (TAP sales, eCentric MCN, sold for an eCentric client shop).
+    3. Sold the same product, for the brand, or in the same category / category group (market data).
+    Order is the allocation priority; within a tier, product/brand fit ranks before category fit.
+    """
+    fit = _fit_group(target)
+    tap_gmv = {"field": "tap_total_gmv", "op": ">", "value": 0}
+    p1 = [{"conditions": [dict(tap_gmv)] + _ecentric_conds()},
+          {"conditions": [dict(tap_gmv), {"field": "effective_gmv", "op": ">", "value": 0}]}]
+    if fit:
+        p1.append(fit)
+    p2 = [{"conditions": [{"field": "tap_has_sales", "op": "=", "value": 1}] + _ecentric_conds()
+           + [{"field": "ecentric_client_shop_count", "op": ">=", "value": 1}]}]
+    p3 = ([fit] if fit else []) + [{"conditions": [{"field": "effective_gmv", "op": ">", "value": 0}]}]
+    specs = (
+        (1, "p1_ecentric_gmv", "eCentric proven sellers", "Worked with eCentric (TAP or MCN) with measurable GMV and fit this product or category.",
+         "Highest priority: proven sales through eCentric, ranked product fit first, then category fit.", p1),
+        (2, "p2_ecentric", "Worked with eCentric", "Creators who already worked with eCentric: TAP sales, eCentric MCN or eCentric client shops.",
+         "Known partners are easier to book and to manage.", p2),
+        (3, "p3_market_fit", "Sold similar products", "Creators who sold this product, for this brand or in the same category, from market data.",
+         "Fills the remaining gap with creators who already sell this kind of product.", p3),
+    )
+    out = []
+    for prio, key, name, intent, why, groups in specs:
+        out.append({"key": key, "name": name, "role": "Conversion", "intent": intent, "why": why,
+                    "signals": ["ecentric", "category"] if prio < 3 else ["category"],
+                    "suggested_take": PRIORITY_TAKES[prio], "priority": prio,
+                    "hard": validate_segment_definition({"schema": "v2", "entity_type": "KOC", "groups": groups}, "KOC"),
+                    "soft": [], "notes": [], "from_template": True})
+    return out
+
+
 # ---------------------------------------------------------------- orchestration
 
 def _classify_error(exc):

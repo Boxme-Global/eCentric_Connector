@@ -506,10 +506,12 @@ class PlanOrchestrationTests(unittest.TestCase):
         self.assertEqual(len(defn["groups"]), 2)
 
     # --- job
-    def _run_job(self, plan_id, ai=None, pool=None, mode="initial", user="bd@ecentric.vn"):
+    def _run_job(self, plan_id, ai=None, pool=None, mode="initial", user="bd@ecentric.vn", priority=None):
         cfg = dict(planner.DEFAULT_CONFIG)
         store = mock.Mock()
-        with mock.patch.object(planner, "build_context", return_value={"brief": ""}), \
+        # Existing orchestration tests exercise AI segments alone; priority tiers are tested separately.
+        with mock.patch.object(planner, "priority_segments", return_value=priority or []), \
+                mock.patch.object(planner, "build_context", return_value={"brief": ""}), \
                 mock.patch.object(planner, "load_forecast_inputs", return_value=(cfg, {}, {})), \
                 mock.patch.object(planner, "field_coverage", return_value={}), \
                 mock.patch.object(planner, "_ai_context", return_value=({"k": 1}, store)), \
@@ -532,6 +534,50 @@ class PlanOrchestrationTests(unittest.TestCase):
         cached = frappe.cache().store["ec_plan:cand:" + pid]
         self.assertEqual({c["creator"] for c in cached["hero"]}, {"C1", "C2", "C3"})
         self.assertNotIn("candidates", plan)
+
+    def _prio(self):
+        out = []
+        for prio, key in ((1, "p1_ecentric_gmv"), (2, "p2_ecentric"), (3, "p3_market_fit")):
+            seg = _ai_plan(key)["segments"][0]
+            seg.update({"priority": prio, "role": "Conversion", "from_template": True, "suggested_take": 1})
+            out.append(seg)
+        return out
+
+    def test_priority_tiers_lead_the_plan_before_ai_segments(self):
+        pid = self._start()["plan_id"]
+        self._run_job(pid, priority=self._prio())
+        plan = self._plan(pid)
+        self.assertEqual([s["key"] for s in plan["segments"]], ["p1_ecentric_gmv", "p2_ecentric", "p3_market_fit", "hero"])
+        self.assertEqual([s.get("priority") for s in plan["segments"]], [1, 2, 3, None])
+
+    def test_ai_failure_keeps_priority_tiers_and_drops_template(self):
+        failed = _ai_plan("hero", "seeding")
+        failed["engine"]["fallback"] = True
+        pid = self._start()["plan_id"]
+        self._run_job(pid, ai=failed, priority=self._prio())
+        plan = self._plan(pid)
+        self.assertEqual([s["key"] for s in plan["segments"]], ["p1_ecentric_gmv", "p2_ecentric", "p3_market_fit"])
+        self.assertTrue(all(s["enabled"] for s in plan["segments"]))
+        self.assertTrue(plan["models"]["fallback"])
+        self.assertEqual(plan["approach"], [planner_ai.PRIORITY_APPROACH])
+
+    def test_priority_tier_wins_shared_creator_over_higher_potential_ai_segment(self):
+        pools = {"p1_ecentric_gmv": [_cand("C1", 1_000_000.0)], "hero": [_cand("C1", 50_000_000.0), _cand("C9", 40_000_000.0)]}
+
+        def pool(defn, target, cfg, role, take, *a, **k):
+            return 0, []
+
+        prio = self._prio()[:1]
+        pid = self._start(goal=1_000_000_000)["plan_id"]
+        with mock.patch.object(planner, "_build_segment", side_effect=lambda seg, *a, **k: (
+                {**{x: seg.get(x) for x in ("key", "name", "role", "intent", "why", "signals", "soft", "from_template")},
+                 **({"priority": seg["priority"]} if seg.get("priority") else {}),
+                 "hard": seg["hard"], "notes": [], "match": len(pools[seg["key"]]), "take": 2, "enabled": True},
+                pools[seg["key"]])):
+            self._run_job(pid, pool=pool, priority=prio)
+        plan = self._plan(pid)
+        self.assertEqual(plan["picks"]["p1_ecentric_gmv"], ["C1"])
+        self.assertEqual(plan["picks"]["hero"], ["C9"])
 
     def test_run_plan_job_zero_match_disables_segment(self):
         pid = self._start()["plan_id"]
@@ -994,3 +1040,53 @@ class CleanupTests(unittest.TestCase):
         finally:
             frappe.db.sql = saved
         self.assertEqual(frappe.cache().get_value("ec_plan:calib"), {"gmv": {"A": 2.0}})
+
+
+class PriorityTierTests(unittest.TestCase):
+    def _fields(self, seg):
+        return [[(c["field"], c["op"], c["value"]) for c in g["conditions"]] for g in seg["hard"]["groups"]]
+
+    def test_three_tiers_in_order_with_product_brand_category_fit(self):
+        segs = planner_ai.priority_segments({"product_ids": ["P1", "P2"], "organization": "ORG",
+                                             "category_id": "CAT", "category_group": "FMCG"})
+        self.assertEqual([(s["key"], s["priority"]) for s in segs],
+                         [("p1_ecentric_gmv", 1), ("p2_ecentric", 2), ("p3_market_fit", 3)])
+        p1 = self._fields(segs[0])
+        self.assertIn(("tap_total_gmv", ">", 0), p1[0])
+        self.assertIn(("mcn_name", "=", "BOXME"), p1[0])
+        fit = p1[2]
+        self.assertEqual(fit[:3], [("sold_product", "sold_product", "P1"), ("sold_product", "sold_product", "P2"),
+                                   ("sold_for_org", "sold_for_org", "ORG")])
+        self.assertIn(("primary_category_link", "=", "CAT"), fit)
+        self.assertIn(("category_group", "=", "FMCG"), fit)
+        p2 = self._fields(segs[1])
+        self.assertEqual(len(p2), 1)  # worked with eCentric: no category requirement (ranked by fit instead)
+        self.assertIn(("ecentric_client_shop_count", ">=", 1), p2[0])
+        self.assertEqual(self._fields(segs[2])[0], fit)
+
+    def test_tiers_still_valid_without_any_campaign_context(self):
+        segs = planner_ai.priority_segments({})
+        self.assertEqual(len(self._fields(segs[0])), 2)  # no fit group
+        self.assertEqual(self._fields(segs[2]), [[("effective_gmv", ">", 0)]])
+
+
+class ProductFitRankTests(unittest.TestCase):
+    def test_score_creators_marks_campaign_product_sellers_and_same_brand(self):
+        creators = [{"name": n, "nickname": n, "creator_level": "L5", "primary_category_link": "CAT",
+                     "category_ids_csv": "", "category_group": "", "ecentric_client_shop_count": 0} for n in ("A", "B", "C")]
+
+        def get_all(doctype, filters=None, fields=None, limit=None):
+            if doctype == "KOC Product Creator Link":
+                self.assertEqual(filters["tiktok_product"], ["in", ["P1"]])
+                return [{"creator": "A"}]
+            if doctype == "KOC Shop Creator Link":
+                return [{"creator": "B", "tiktok_shop": "SHOP", "organization": "", "relation_type": "TAP Proven Seller",
+                         "is_ecentric_client_shop": 0, "tap_gmv": 5}]
+            return []
+
+        target = {"campaign": "KCP-1", "product_ids": ["P1"], "tiktok_shop_id": "SHOP", "category_id": "CAT"}
+        with mock.patch.object(frappe, "get_all", side_effect=get_all, create=True), \
+                mock.patch.object(planner, "score_creator_fit", return_value={"fit_score": 50, "matched_signals": ""}), \
+                mock.patch.object(planner, "forecast_creator", return_value={}):
+            out = planner.score_creators(creators, target, {}, "Conversion", {}, {})
+        self.assertEqual({c["creator"]: c["prod_rank"] for c in out}, {"A": 0, "B": 0, "C": 1})

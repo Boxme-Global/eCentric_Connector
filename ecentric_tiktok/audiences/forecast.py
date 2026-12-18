@@ -267,6 +267,9 @@ def allocate(segments, goal_vnd, goal_type, cfg, constraints):
     target_goal = goal_vnd * (1 + cfg["safety_margin"])
 
     def ranked(s):
+        if s.get("priority"):  # rule-based tier: product/brand fit, then category fit, then value
+            return sorted(s["candidates"], key=lambda c: (c.get("prod_rank", 1), c.get("same_cat_rank", 0),
+                                                          -(c["fit"] * c["f"]["exp_gmv"])))
         return sorted(s["candidates"],
                       key=lambda c: (-(c["fit"] * c["f"]["exp_gmv"]), c.get("same_cat_rank", 0)))
 
@@ -276,7 +279,8 @@ def allocate(segments, goal_vnd, goal_type, cfg, constraints):
         top = cs[:s["take_cap"]]
         potential = sum(c["f"]["exp_gmv"] for c in top) / len(top) if top else 0.0
         prepared.append((s, cs, potential))
-    prepared.sort(key=lambda t: (-t[2], t[0].get("order", 0)))
+    # Priority tiers (1, 2, 3) go first in order; other segments follow by potential.
+    prepared.sort(key=lambda t: (t[0].get("priority") or 99, -t[2], t[0].get("order", 0)))
 
     picks = {s["key"]: [] for s in segments}
     acc = {s["key"]: {"gmv": 0.0, "lo": 0.0, "hi": 0.0, "cost": 0.0, "comm": 0.0, "nmv": 0.0} for s in segments}

@@ -267,17 +267,20 @@ class AIGuardrailStore:
 
         return True, ""
 
-    def record_usage(self, user, model, total_tokens=0, cost_usd=None):
+    def record_usage(self, user, model, total_tokens=0, cost_usd=None, count_user=True):
+        """Record one LLM call. With count_user=False (2nd call of a multi-call user action) only
+        site/day calls and USD are added; cooldown, burst and user/day counters are skipped."""
         now = float(self.now_fn())
         day = self._day_key()
         uh = self._user_hash(user)
 
-        self._set_num(f"ec_ai:cool:{uh}", now, ttl=120)
-        b_key = f"ec_ai:burst:{uh}:{self._min_bucket()}"
-        self._set_num(b_key, int(self._get_num(b_key, 0)) + 1, ttl=120)
+        if count_user:
+            self._set_num(f"ec_ai:cool:{uh}", now, ttl=120)
+            b_key = f"ec_ai:burst:{uh}:{self._min_bucket()}"
+            self._set_num(b_key, int(self._get_num(b_key, 0)) + 1, ttl=120)
 
-        u_key = f"ec_ai:u:{day}:{uh}"
-        self._set_num(u_key, int(self._get_num(u_key, 0)) + 1)
+            u_key = f"ec_ai:u:{day}:{uh}"
+            self._set_num(u_key, int(self._get_num(u_key, 0)) + 1)
 
         s_key = f"ec_ai:site:{day}"
         self._set_num(s_key, int(self._get_num(s_key, 0)) + 1)
@@ -535,6 +538,24 @@ def _call_openrouter_json(
         raise
 
 
+def call_llm_json(cfg, role, system_prompt, user_prompt, max_tokens):
+    """Role-routed JSON LLM call. role is "analysis" or "decision". Returns (json_obj, usage);
+    usage has at least total_tokens. Provider errors propagate to the caller."""
+    model = cfg["analysis_model"] if role == "analysis" else cfg["decision_model"]
+    if cfg.get("provider") == "openrouter":
+        out, usage = _call_openrouter_json(
+            cfg["api_key"], model, system_prompt, user_prompt, max_tokens,
+            bool(cfg.get("enable_batch_cache")),
+        )
+    else:
+        out, usage = _call_gemini_json(
+            cfg["api_key"], system_prompt + "\n\n" + user_prompt, model, max_tokens,
+        )
+    usage = dict(usage or {})
+    usage.setdefault("total_tokens", 0)
+    return out, usage
+
+
 def test_ai_connection(runtime_cfg, timeout=8):
     """Zero-token provider auth probe reading exclusively from `runtime_cfg`."""
     if runtime_cfg.get("kill_switch"):
@@ -597,6 +618,77 @@ def _build_legacy_cfg(api_key):
         "decision_model": "gemini-2.5-flash",
         "enable_batch_cache": False,
         "fallback_heuristic": True,
+    }
+
+
+_AI_FIELD_DIMS = {
+    "primary_category_link": "cat", "category_group": "cat",
+    "audience_gender_focus": "gender", "top_audience_age": "age",
+    "channel_strength": "channel", "tap_channel_role": "channel",
+    "tap_has_sales": "tap", "tap_orders": "tap", "tap_total_gmv": "tap",
+    "ecentric_client_shop_count": "client", "proven_brand_shop_count": "client",
+    "sample_fulfillment_rate": "sfr", "historical_post_rate": "sfr",
+    "effective_gmv": "gmv", "gmv_median": "gmv",
+    "has_mcn": "mcn", "mcn_name": "mcn",
+    "has_zalo": "contact", "has_email": "contact", "preferred_channel": "contact",
+    "creator_level": "level", "segment": "score_seg", "quality_tier": "score_seg",
+    "priority_score": "score_seg", "buyer_price_band": "price",
+}
+_AI_PCT_FIELDS = ("sample_fulfillment_rate", "historical_post_rate", "ec_content_ratio", "gmv_growth_pct")
+
+
+def normalize_llm_segment_definition(raw_def, entity_type="KOC"):
+    """Split wrongly collapsed OR groups into AND groups, fix 0.8->80 %, and redirect sparse columns."""
+    if not isinstance(raw_def, dict) or entity_type != "KOC":
+        return raw_def
+    groups = raw_def.get("groups")
+    if not isinstance(groups, list):
+        return raw_def
+
+    dim_buckets = {}
+    for g in groups:
+        conds = (g or {}).get("conditions") or []
+        cleaned = []
+        dims = set()
+        for c in conds:
+            if not isinstance(c, dict):
+                continue
+            f = str(c.get("field") or "").strip()
+            op = str(c.get("op") or "=").strip()
+            val = c.get("value")
+            if f in _AI_PCT_FIELDS and isinstance(val, (int, float)) and 0 < float(val) <= 1.0:
+                val = round(float(val) * 100.0, 1)
+            if f == "historical_post_rate":
+                f = "sample_fulfillment_rate"
+            elif f == "quality_tier":
+                f = "segment"
+                val = "A" if str(val) in ("S", "A") else "B"
+            elif f == "is_fast_growing":
+                f = "priority_score"
+                op = ">="
+                val = 65
+            elif f == "has_mcn" and str(val) in ("0", "False", "false"):
+                f = "mcn_name"
+                op = "is_not_set"
+                val = ""
+            cleaned.append({"field": f, "op": op, "value": val})
+            dims.add(_AI_FIELD_DIMS.get(f, f"other_{f}"))
+        if not cleaned:
+            continue
+        if len(dims) > 1:
+            for c in cleaned:
+                dk = _AI_FIELD_DIMS.get(c["field"], f"other_{c['field']}")
+                dim_buckets.setdefault(dk, []).append(c)
+        else:
+            dk = next(iter(dims))
+            dim_buckets.setdefault(dk, []).extend(cleaned)
+
+    if not dim_buckets:
+        return raw_def
+    return {
+        "schema": "v2",
+        "entity_type": "KOC",
+        "groups": [{"conditions": v} for v in dim_buckets.values()][:10],
     }
 
 
@@ -669,8 +761,11 @@ def define_segment_with_ai(
             sys_prompt = (
                 "You are a strict CRM Segment Compiler for TikTok Shop KOC operations (NO PII allowed, JSON only).\n"
                 f"Convert the request into a valid SegmentDefinitionV2 JSON for entity_type='{entity_type}'.\n"
-                "Format: {\"schema\":\"v2\",\"entity_type\":\"" + entity_type + "\",\"groups\":[{\"conditions\":[{\"field\":\"...\",\"op\":\"...\",\"value\":...}]}]}\n"
-                "Groups are joined by AND; conditions inside each group are joined by OR. Never output prose.\n"
+                "CRITICAL RULE: Groups are joined by AND; conditions inside the same group are joined by OR.\n"
+                "Put EACH independent requirement in its OWN object inside 'groups'. Only put 2+ conditions in one 'conditions' list for explicit OR alternatives.\n"
+                "Example (FMCG AND (Zalo OR Email)): {\"schema\":\"v2\",\"entity_type\":\"" + entity_type + "\",\"groups\":[{\"conditions\":[{\"field\":\"category_group\",\"op\":\"=\",\"value\":\"FMCG\"}]},{\"conditions\":[{\"field\":\"has_zalo\",\"op\":\"=\",\"value\":1},{\"field\":\"has_email\",\"op\":\"=\",\"value\":1}]}]}\n"
+                "Percentage fields (sample_fulfillment_rate, ec_content_ratio, gmv_growth_pct) use 0..100 scale (write 80, NEVER 0.8).\n"
+                "Prefer populated fields: sample_fulfillment_rate (not historical_post_rate), segment (not quality_tier), mcn_name is_not_set (for no MCN). Never output prose.\n"
                 f"Allowed fields & operators:\n{catalog}{ctx_line}{prov_note}"
             )
             try:
@@ -690,6 +785,7 @@ def define_segment_with_ai(
                         model=model,
                         max_tokens=DECISION_MAX_TOKENS,
                     )
+                raw_def = normalize_llm_segment_definition(raw_def, entity_type=entity_type)
                 validated = validate_segment_definition(raw_def, entity_type=entity_type)
                 store.record_usage(
                     user,

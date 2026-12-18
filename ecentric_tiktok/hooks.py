@@ -34,6 +34,8 @@ scheduler_events = {
             "ecentric_tiktok.audiences.tasks.refresh_segment_counts",
             "ecentric_tiktok.koc_ops.region_aggregator.sync_creator_region_metrics",
             "ecentric_tiktok.messaging.outbox.dispatch_outbox_cycle",
+            "ecentric_tiktok.audiences.calibration.refresh_forecast_calibration",
+            "ecentric_tiktok.audiences.calibration.cleanup_stale_plan_drafts",
         ],
     }
 }

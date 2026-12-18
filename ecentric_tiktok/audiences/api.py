@@ -106,6 +106,24 @@ def _assert_ops_write_user():
     return user
 
 
+AI_PLAN_NO_ACCESS = "You don't have access to AI suggestions \u2014 ask a KOC Manager."
+
+
+def _can_use_ai_plan(user):
+    """The plan is a KOC Segment draft: callers that cannot create one (e.g. KOC BD Executive) get a friendly stop."""
+    try:
+        return bool(frappe.has_permission("KOC Segment", "create", user=user))
+    except Exception:
+        return False
+
+
+def _assert_ai_plan_user():
+    user = _assert_ops_write_user()
+    if not _can_use_ai_plan(user):
+        frappe.throw(frappe._(AI_PLAN_NO_ACCESS), frappe.PermissionError)
+    return user
+
+
 def _has_creator_permlevel_1(user=None):
     user = user or frappe.session.user
     if is_manager_user(user):
@@ -143,9 +161,13 @@ def get_field_catalog(entity_type="KOC"):
         order_by="creator_count desc",
         limit=100,
     )
+    list_filters = {"audience_mode": "List", "entity_type": entity_type}
+    draft_plans = _ai_plan_draft_names()  # unfinished AI plans are not pickable lists
+    if draft_plans:
+        list_filters["name"] = ["not in", draft_plans]
     lists = frappe.get_all(
         "KOC Segment",
-        filters={"audience_mode": "List", "entity_type": entity_type},
+        filters=list_filters,
         fields=["name", "segment_name", "cached_count"],
         order_by="modified desc",
         limit=100,
@@ -390,11 +412,21 @@ def get_creator_detail(name):
     }
 
 
+def _ai_plan_draft_names():
+    """In-progress AI plans: Draft + AI Curated List + ai_plan_json set. Hand-made Draft lists have no plan JSON."""
+    return frappe.get_all("KOC Segment", filters={"status": "Draft", "segment_type": "AI Curated List",
+                                                  "ai_plan_json": ["is", "set"]}, pluck="name") or []
+
+
 @frappe.whitelist()
 def list_audiences(tab="all", entity_type="", q=""):
     """List Segments & Lists using cached_count (zero per-row COUNT(*)), plus starred sidebar shortcuts."""
     _assert_internal_ops_user()
     filters = {}
+    # In-progress AI plans (Draft AI Curated List) are working state, not audiences; ordinary drafts stay visible.
+    draft_plans = _ai_plan_draft_names()
+    if draft_plans:
+        filters["name"] = ["not in", draft_plans]
     if tab == "segments":
         filters["audience_mode"] = "Segment"
     elif tab == "lists":
@@ -1095,3 +1127,86 @@ def ensure_indexes():
     from ..patches.v1_audiences_indexes import execute
     execute()
     return {"status": "ok"}
+
+
+@frappe.whitelist()
+def koc_plan_access():
+    """Cheap probe for the Ops UI: can this user use the AI suggestion wizard (create KOC Segment drafts)?"""
+    user = _assert_internal_ops_user()
+    roles = set(frappe.get_roles(user))
+    return {"available": bool(roles & OPS_WRITE_ROLES) and _can_use_ai_plan(user)}
+
+
+@frappe.whitelist(methods=["POST"])
+def koc_plan_start(campaign_name, goal_type="GMV", goal_value=0, note="", overrides_json=""):
+    """Start the async AI KOC plan job for a campaign (one active job per user and campaign)."""
+    user = _assert_ai_plan_user()
+    from . import planner
+    overrides = {}
+    if overrides_json:
+        try:
+            overrides = json.loads(overrides_json)
+        except ValueError:
+            frappe.throw(frappe._("Overrides must be valid JSON."))
+        if not isinstance(overrides, dict):
+            frappe.throw(frappe._("Overrides must be a JSON object."))
+    return planner.start_plan(campaign_name, goal_type, goal_value, note, overrides, user)
+
+
+@frappe.whitelist()
+def koc_plan_status(plan_id):
+    """Poll a plan: status/stage, plan JSON and the trimmed ranked candidates once done."""
+    user = _assert_internal_ops_user()
+    from . import planner
+    return planner.plan_status(plan_id, user)
+
+
+@frappe.whitelist(methods=["POST"])
+def koc_plan_more(plan_id):
+    """Ask the AI for additional segments to close the remaining gap (async job)."""
+    user = _assert_ai_plan_user()
+    from . import planner
+    return planner.start_more(plan_id, user)
+
+
+def _json_arg(text, expect, label):
+    try:
+        value = json.loads(text) if isinstance(text, str) else text
+    except ValueError:
+        frappe.throw(frappe._("%s must be valid JSON.") % label)
+    if not isinstance(value, expect):
+        frappe.throw(frappe._("%s has the wrong shape.") % label)
+    return value
+
+
+@frappe.whitelist(methods=["POST"])
+def koc_plan_recount(plan_id, segment_key, definition_json):
+    """Validate a micro segment's edited conditions, recount and re-rank it, and re-allocate the plan."""
+    user = _assert_ai_plan_user()
+    from . import planner_edit
+    return planner_edit.recount_segment(plan_id, segment_key, _json_arg(definition_json, dict, "Definition"), user)
+
+
+@frappe.whitelist(methods=["POST"])
+def koc_plan_add_audience(plan_id, segment_name):
+    """Add an existing ready Segment (its conditions) or List (its members) to the plan as a micro segment."""
+    user = _assert_ai_plan_user()
+    from . import planner_edit
+    return planner_edit.add_audience(plan_id, segment_name, user)
+
+
+@frappe.whitelist()
+def koc_plan_segment_detail(plan_id, segment_key):
+    """Lazy aggregate stats of one micro segment (contactable %, sample fulfillment, TAP, independence)."""
+    user = _assert_internal_ops_user()
+    from . import planner_edit
+    return planner_edit.segment_detail(plan_id, segment_key, user)
+
+
+@frappe.whitelist(methods=["POST"])
+def koc_plan_save(plan_id, list_name, selections_json, add_to_campaign=0):
+    """Snapshot the selected KOCs into the plan's static list (idempotent); optionally shortlist them in the campaign."""
+    user = _assert_ai_plan_user()
+    from . import planner_edit
+    return planner_edit.save_plan(plan_id, list_name, _json_arg(selections_json, dict, "Selections"),
+                                  int(add_to_campaign or 0), user)

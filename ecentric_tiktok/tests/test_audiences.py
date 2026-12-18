@@ -31,6 +31,7 @@ def _install_frappe_stub():
     m._ = lambda s: s
     m.whitelist = lambda *a, **kw: (lambda fn: fn)
     m.get_roles = lambda u=None: list(m._roles)
+    m.has_permission = lambda doctype=None, ptype="read", doc=None, user=None, **kw: True
     m.throw = lambda msg, exc=Exception: (_ for _ in ()).throw(exc(msg))
     m.conf = {}
     m.qb = types.SimpleNamespace(DocType=lambda name: f"`tab{name}`")
@@ -71,6 +72,7 @@ from ecentric_tiktok.audiences.ai import (  # noqa: E402
     define_segment_with_ai,
     heuristic_define_segment,
     mask_secret,
+    normalize_llm_segment_definition,
     resolve_ai_runtime_config,
 )
 from ecentric_tiktok.audiences.api import get_ai_status, test_ai_provider_connection  # noqa: E402
@@ -397,6 +399,36 @@ class AudiencesTests(unittest.TestCase):
             self.assertEqual(a_res["engine"], "gemini-2.5-flash")
             self.assertEqual(len(a_res["suggestions"]), 1)
             self.assertEqual(a_res["suggestions"][0]["condition"]["field"], "has_zalo")
+
+    def test_ai_normalizer_splits_collapsed_or_and_fixes_percentage_scale(self):
+        collapsed = {
+            "schema": "v2",
+            "entity_type": "KOC",
+            "groups": [
+                {
+                    "conditions": [
+                        {"field": "category_group", "op": "=", "value": "FMCG"},
+                        {"field": "audience_gender_focus", "op": "=", "value": "Female Skewed (>=65%)"},
+                        {"field": "historical_post_rate", "op": ">=", "value": 0.8},
+                        {"field": "has_mcn", "op": "=", "value": 0},
+                        {"field": "has_zalo", "op": "=", "value": 1},
+                        {"field": "has_email", "op": "=", "value": 1},
+                    ]
+                }
+            ],
+        }
+        normed = normalize_llm_segment_definition(collapsed, "KOC")
+        validated = validate_segment_definition(normed, "KOC")
+        # 5 distinct AND groups: cat, gender, sfr(80.0), mcn(mcn_name is_not_set), contact(zalo OR email)
+        self.assertEqual(len(validated["groups"]), 5)
+        by_field = {}
+        for g in validated["groups"]:
+            for c in g["conditions"]:
+                by_field[c["field"]] = c
+        self.assertEqual(by_field["sample_fulfillment_rate"]["value"], 80.0)
+        self.assertEqual(by_field["mcn_name"]["op"], "is_not_set")
+        contact_grp = [g for g in validated["groups"] if any(c["field"] == "has_zalo" for c in g["conditions"])][0]
+        self.assertEqual(len(contact_grp["conditions"]), 2)
 
     def test_tap_relation_compiler_and_permlevel2_finance_and_tap_effective_gmv(self):
         from ecentric_tiktok.audiences.api import _has_creator_permlevel_2

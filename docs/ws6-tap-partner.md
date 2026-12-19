@@ -25,9 +25,9 @@ APIs at all, and even outside the tool a seller token is rejected. The app havin
    or the TAP onboarding page). Unknown today.
 2. That TAP account **authorizes an eCentric app** with the affiliate_partner package → auth code →
    token (exchange at `auth.tiktok-shops.com`, blocked in this container; WS0b).
-3. **Blocker:** the Creator ScaleUp app (6e2skahso3aq8) redirects to the Omisell server and that
+3. **Blocker:** the Creator ScaleUp app redirects to the Omisell server and that
    must not change. A partner auth code on that app lands at Omisell. Options:
-   - **A (recommended):** use an eCentric-only app (e.g. eCentric Atlas 7455289838588020485) whose
+   - **A (recommended):** use an eCentric-only app (e.g. eCentric Atlas) whose
      redirect eCentric controls; add the affiliate_partner package there if missing.
    - **B:** keep Creator ScaleUp and ask the Omisell team to receive the partner code and hand
      over the token for the eCentric TAP account only.

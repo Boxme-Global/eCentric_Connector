@@ -9,6 +9,8 @@ Thin Connector Custom App cho nền tảng **eCentric KOC & Affiliate** trên **
 - Tổng hợp doanh số theo 63 tỉnh thành Việt Nam (`koc_ops/region_aggregator.py`, lịch `0 8,14,20 * * *`).
 - Bộ bảo vệ chi phí Brand (`assert_no_brand_cost_leak()`), ký token chốt Deal (`deal_token.py`), đọc/xuất Excel (`excel_io.py`) và 5 Desk Page thin shells.
 
+Tài liệu bàn giao cho tech: [`docs/HANDOVER.md`](docs/HANDOVER.md).
+
 ## Cài đặt lên Frappe Cloud Private Bench
 1. Frappe Cloud Dashboard → chọn **Bench** → **Apps** → **Add App** → **Add from GitHub**.
 2. Chọn repository `Boxme-Global/eCentric_Connector`, nhánh **`main`** → **Deploy**.

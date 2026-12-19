@@ -33,7 +33,6 @@ scheduler_events = {
         "*/5 * * * *": ["ecentric_tiktok.outreach.dispatch.dispatch_waiting"],
         "30 3 * * *": ["ecentric_tiktok.affiliate.sync.poll_deep"],
         "0 4 * * *": [
-            "ecentric_tiktok.tiktok.token_vault.refresh_expiring_tokens",
             "ecentric_tiktok.tiktok.gateway.sync_shoppable_video_stats",
             "ecentric_tiktok.audiences.tasks.refresh_segment_counts",
             "ecentric_tiktok.koc_ops.region_aggregator.sync_creator_region_metrics",

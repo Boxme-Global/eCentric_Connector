@@ -36,7 +36,9 @@ class FakeFrappe:
         self.options = {("KOC Message Job", "channel"): "Zalo\nTikTok\nZalo OA\nZalo ZNS"}
         self.inserted = []
         self.db = types.SimpleNamespace(exists=self._exists, get_value=self._get_value, commit=lambda: None,
-                                        get_single_value=lambda dt, f: self.single.get(f))
+                                        get_single_value=lambda dt, f: self.single.get(f),
+                                        set_value=self._set_value, count=self._count)
+        self.session = types.SimpleNamespace(user="ops@example.com")
 
     def has_permission(self, doctype, ptype="read", doc=None, **kw):
         return self.can_write if ptype == "write" else True
@@ -61,11 +63,33 @@ class FakeFrappe:
             return filters in self.tables
         return any(_match(r, filters) for r in self.tables.get(doctype, []))
 
+    def _set_value(self, doctype, name, field, value=None):
+        vals = field if isinstance(field, dict) else {field: value}
+        for r in self.tables.get(doctype, []):
+            if r.get("name") == name:
+                r.update(vals)
+
+    def _count(self, doctype, filters=None):
+        return sum(1 for r in self.tables.get(doctype, []) if _match(r, filters))
+
     def _get_value(self, doctype, name, field):
         return next((r.get(field) for r in self.tables.get(doctype, []) if r.get("name") == name), None)
 
-    def get_doc(self, d):
+    def get_doc(self, d, name=None):
         fake = self
+        if name is not None:
+            row = next(r for r in self.tables[d] if r.get("name") == name)
+
+            class Existing:
+                def __init__(self_inner):
+                    self_inner.name = name
+
+                def update(self_inner, vals):
+                    row.update(vals)
+
+                def save(self_inner):
+                    return self_inner
+            return Existing()
 
         class Doc:
             def insert(self_inner):
@@ -77,9 +101,15 @@ class FakeFrappe:
         return Doc()
 
 
-SCHEMA = {"KOC Broadcast Campaign": ("send_mode", "channels_json", "request_id", "sender_pool", "started_at"),
+SCHEMA = {"KOC Broadcast Campaign": ("send_mode", "channels_json", "request_id", "sender_pool", "started_at",
+                                     "source_audience", "member_stages_filter", "message_template",
+                                     "friend_request_template", "followup_1_text", "followup_1_after_days",
+                                     "followup_2_text", "followup_2_after_days", "send_rate_per_hour",
+                                     "window_start", "window_end", "queued_count", "waiting_channel_count"),
           "KOC Message Job": ("channel", "dedup_key", "broadcast", "campaign", "creator", "action", "status",
-                              "source", "sender", "rendered_text"),
+                              "source", "sender", "rendered_text", "friend_request_text", "step",
+                              "campaign_member", "requested_by", "not_before"),
+          "KOC Campaign Member": ("last_message_status",),
           "KOC Creator": ("tiktok_open_id",)}
 TPL = ["Chào {ten_koc} A", "Chào {ten_koc} B", "Chào {ten_koc} C"]
 CHANNELS = [{"channel": "zalo_personal", "templates": TPL}, {"channel": "tiktok_im", "templates": ["TT {ten_koc}"]}]
@@ -98,6 +128,14 @@ def tables():
         "KOC Sender Account": [{"name": "Z1", "health": "Online", "is_active": 1, "label": "Zalo Ops 1"}],
         "KOC Message Job": [],
         "KOC Broadcast Campaign": [],
+        "KOC Campaign Member": [{"name": "M1", "campaign": "KCP-1", "creator": "C1", "stage": "Contacted"}],
+        "KOC Segment": [{"name": "SEG-AI-1", "status": "Ready", "segment_type": "AI Curated List",
+                         "target_campaign": "KCP-1", "segment_name": "AI 1", "creator_count": 2, "modified": "2026-12-19 10:00"},
+                        {"name": "SEG-AI-2", "status": "Draft", "segment_type": "AI Curated List",
+                         "target_campaign": "KCP-1"},
+                        {"name": "LIST-B", "status": "Ready", "segment_type": "Static"}],
+        "KOC List Member": [{"segment": "SEG-AI-1", "creator": "C1"}, {"segment": "SEG-AI-1", "creator": "C2"},
+                            {"segment": "LIST-B", "creator": "C2"}],
     }
 
 
@@ -179,6 +217,136 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r["funnel"]["accepted"], 1)
         self.assertEqual(r["funnel"]["gmv"], 90)
         self.assertEqual(r["last_sync_at"], "2026-12-19 12:00")
+
+
+class WaveFlowTests(unittest.TestCase):
+    """Step-by-step wave flow: AI plan / stages as audience, goal, follow-ups and pacing (old modal parity)."""
+    ZCH = [{"channel": "zalo_personal", "templates": TPL, "friend_request": "Hi {ten_koc}, eCentric here"},
+           {"channel": "tiktok_im", "templates": ["TT {ten_koc}"]}]
+    SCHED = {"followup_1_text": "Nhắc {ten_koc}", "followup_1_after_days": 3, "send_rate_per_hour": 20,
+             "window_start": "08:00", "window_end": "21:00"}
+
+    def setUp(self):
+        self.f = FakeFrappe(tables(), SCHEMA)
+        api.frappe = self.f
+
+    def start(self, source, **kw):
+        p = api.wave_preview("KCP-1", source, "ordered", self.ZCH)
+        return p, api.wave_start("KCP-1", source, p["plan_key"], "req-x", channels=self.ZCH, **kw)
+
+    def test_saved_ai_plan_is_the_audience(self):
+        p, res = self.start({"plan": "SEG-AI-1"}, schedule=self.SCHED, goal={"metric": "accepted", "target": 5})
+        self.assertEqual(p["counts"]["send"], 2)
+        wave = self.f.tables["KOC Broadcast Campaign"][0]
+        self.assertEqual(wave["source_audience"], "SEG-AI-1")
+        self.assertEqual(wave["followup_1_after_days"], 3)
+        self.assertEqual(wave["window_start"], "08:00")
+        self.assertEqual(wave["friend_request_template"], "Hi {ten_koc}, eCentric here")
+        meta = api._wave_meta(wave["channels_json"])
+        self.assertEqual(meta["goal"], {"type": "invite", "metric": "accepted", "target": 5.0})
+        zjob = next(j for j in self.f.tables["KOC Message Job"] if j["channel"] == "Zalo")
+        self.assertEqual(zjob["friend_request_text"], "Hi Binh, eCentric here")
+        self.assertEqual(zjob["step"], "first")
+        self.assertEqual(zjob["requested_by"], "ops@example.com")
+        self.assertEqual(wave["queued_count"], 1)
+        self.assertEqual(wave["waiting_channel_count"], 1)
+
+    def test_list_kocs_join_campaign_once(self):
+        _, res = self.start({"list": "SEG-AI-1"})
+        self.assertEqual(res["members_created"], 1)              # C2 joins; C1 was already a member
+        members = {m["creator"]: m for m in self.f.tables["KOC Campaign Member"]}
+        self.assertEqual(members["C2"]["stage"], "Shortlisted")
+        jobs = {j["creator"]: j for j in self.f.tables["KOC Message Job"]}
+        self.assertEqual(jobs["C1"]["campaign_member"], "M1")
+        self.assertEqual(jobs["C2"]["campaign_member"], members["C2"]["name"])
+        self.assertEqual(members["C1"]["last_message_status"], "Waiting Channel")
+
+    def test_unsaved_ai_plan_is_refused(self):
+        with self.assertRaises(FakeFrappe.ValidationError) as cm:
+            api.wave_preview("KCP-1", {"plan": "SEG-AI-2"}, "ordered", self.ZCH)
+        self.assertIn("Save the AI suggestion", str(cm.exception))
+
+    def test_stage_source_is_recorded(self):
+        p = api.wave_preview("KCP-1", {"stages": ["Contacted"]}, "ordered", self.ZCH)
+        self.assertEqual([r["creator_key"] for r in p["recipients"]], ["C1"])
+        api.wave_start("KCP-1", {"stages": ["Contacted"]}, p["plan_key"], "req-s", channels=self.ZCH)
+        self.assertEqual(self.f.tables["KOC Broadcast Campaign"][0]["member_stages_filter"], "Contacted")
+
+    def test_bad_schedule_and_goal_fail_at_review(self):
+        bad = [{"followup_1_text": "x"}, {"followup_1_text": "x", "followup_1_after_days": 40},
+               {"window_start": "21:00", "window_end": "08:00"}, {"window_start": "8h"},
+               {"followup_2_text": "y", "followup_2_after_days": 2}]
+        for sched in bad:
+            with self.assertRaises(FakeFrappe.ValidationError, msg=sched):
+                api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", self.ZCH, schedule=sched)
+        for goal in ({"metric": "likes", "target": 3}, {"metric": "replied", "target": 0}):
+            with self.assertRaises(FakeFrappe.ValidationError):
+                api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", self.ZCH, goal=goal)
+
+    def test_friend_request_over_150_is_refused(self):
+        ch = [dict(self.ZCH[0], friend_request="x" * 151)]
+        with self.assertRaises(FakeFrappe.ValidationError):
+            api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", ch)
+
+    def test_report_shows_goal_progress(self):
+        _, res = self.start({"creators": ["C1", "C2"]}, goal={"metric": "replied", "target": 2})
+        for j in self.f.tables["KOC Message Job"]:
+            j.update(status="Sent", sent_at="1", replied_at="2" if j["creator"] == "C2" else None)
+        r = api.wave_report(wave=res["wave"])
+        self.assertEqual(r["goal"]["done"], 1)
+        self.assertEqual(r["goal"]["pct"], 50.0)
+
+    def test_sources_merge_and_dedupe(self):
+        p = api.wave_preview("KCP-1", {"lists": ["SEG-AI-1", "LIST-B"], "stages": ["Contacted"], "creators": ["C2"]},
+                             "ordered", self.ZCH)
+        self.assertEqual([r["creator_key"] for r in p["recipients"]], ["C1", "C2"])
+        self.assertEqual(p["source"]["lists"], ["SEG-AI-1", "LIST-B"])
+
+    def test_wave_sources_lists_ai_lists_and_stages(self):
+        r = api.wave_sources("KCP-1")
+        self.assertEqual([x["name"] for x in r["ai_lists"]], ["SEG-AI-1"])   # drafts and other lists are hidden
+        self.assertEqual(r["stages"], [{"stage": "Contacted", "count": 1}])
+
+    def test_exclusion_rules_and_counts(self):
+        self.f.tables["KOC Creator"][0]["is_system_blacklisted"] = 1
+        self.f.tables["KOC Message Job"] = [{"creator": "C2", "broadcast": "KBC-OLD", "status": "Queued"}]
+        p = api.wave_preview("KCP-1", {"creators": ["C1", "C2"]}, "ordered", self.ZCH)
+        self.assertEqual(p["excluded_by_rule"]["blacklist"], 1)
+        self.assertEqual(p["excluded_by_rule"]["other_wave"], 1)
+        p = api.wave_preview("KCP-1", {"creators": ["C1", "C2"]}, "ordered", self.ZCH,
+                             exclude_rules={"other_wave": False, "recent_days": 0})
+        self.assertEqual(p["excluded_by_rule"]["other_wave"], 0)
+        self.assertEqual(p["excluded_by_rule"]["blacklist"], 1)        # blacklist cannot be switched off
+        self.assertEqual(p["counts"]["send"], 1)
+
+    def test_draft_then_start(self):
+        res = api.wave_start("KCP-1", {"lists": ["SEG-AI-1"]}, request_id="d-1", channels=self.ZCH, draft=1,
+                             goal={"type": "invite", "metric": "replied", "target": 2}, schedule=self.SCHED)
+        self.assertTrue(res["draft"])
+        wave = self.f.tables["KOC Broadcast Campaign"][0]
+        self.assertEqual(wave["status"], "Draft")
+        self.assertEqual(self.f.tables["KOC Message Job"], [])
+        p = api.wave_preview("KCP-1", {"lists": ["SEG-AI-1"]}, "ordered", self.ZCH)
+        res2 = api.wave_start("KCP-1", {"lists": ["SEG-AI-1"]}, p["plan_key"], "d-2", channels=self.ZCH,
+                              wave=res["wave"])
+        self.assertEqual(res2["wave"], res["wave"])
+        self.assertEqual(len(self.f.tables["KOC Broadcast Campaign"]), 1)
+        self.assertEqual(wave["status"], "Sending")
+        self.assertEqual(res2["jobs_created"], 2)
+        with self.assertRaises(FakeFrappe.ValidationError):  # a started wave is no longer a draft
+            api.wave_start("KCP-1", {"lists": ["SEG-AI-1"]}, p["plan_key"], "d-3", channels=self.ZCH, wave=res["wave"])
+
+    def test_start_at_delays_jobs(self):
+        _, res = self.start({"creators": ["C2"]}, schedule={"start_at": "2099-01-01 09:00",
+                                                            "followup_after_days": 0, "followup_1_text": "x"})
+        job = self.f.tables["KOC Message Job"][0]
+        self.assertEqual(job["not_before"], "2099-01-01 09:00:00")
+        self.assertNotIn("followup_1_text", self.f.tables["KOC Broadcast Campaign"][0])
+        with self.assertRaises(FakeFrappe.ValidationError):
+            api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", self.ZCH, schedule={"start_at": "2020-01-01 09:00"})
+
+    def test_old_waves_with_bare_channel_list_still_read(self):
+        self.assertEqual(api._wave_meta('[{"channel": "zalo_personal"}]'), {"channels": [{"channel": "zalo_personal"}]})
 
 
 if __name__ == "__main__":

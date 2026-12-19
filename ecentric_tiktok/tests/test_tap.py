@@ -8,8 +8,8 @@ APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
-from ecentric_tiktok.affiliate import tap  # noqa: E402
-from ecentric_tiktok.tiktok.client import TikTokClient  # noqa: E402
+from ecentric_tiktok.affiliate import tap
+from ecentric_tiktok.tiktok.client import TikTokClient
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures", "ws6")
 
@@ -140,6 +140,16 @@ class TapTests(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+    def test_mock_client_runs_full_flow_without_network(self):
+        c = tap.MockClient(FIX)
+        cipher = tap.vn_cipher(c)
+        camps = tap.list_campaigns(c, cipher)
+        self.assertEqual(len(camps), 3)
+        self.assertEqual(len(tap.list_campaign_products(c, cipher, camps[0]["campaign_id"])), 3)
+        self.assertEqual(len(tap.search_orders(c, cipher)), 3)
+        self.assertEqual(tap.get_campaign(c, cipher, camps[0]["campaign_id"])["campaign_id"], "7360590375814268715")
+        self.assertTrue(all(m in ("GET", "POST") for m, _ in c.calls))
 
 
 if __name__ == "__main__":

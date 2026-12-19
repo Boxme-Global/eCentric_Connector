@@ -208,3 +208,68 @@ def search_orders(client, cipher, create_time_ge=None, create_time_lt=None, camp
             row = normalize_order(o)
             rows[row["name"]] = row  # a SKU repeated across pages keeps its latest copy
     return list(rows.values())
+
+
+class MockClient:
+    """Serves recorded TAP pages from a fixtures folder; has no network path, so a mock run can never reach TikTok.
+
+    Same `request`/`paginate` surface as TikTokClient, so every function above works unchanged on it.
+    """
+
+    def __init__(self, fixture_dir):
+        self.fixture_dir = fixture_dir
+        self.calls = []
+
+    def _load(self, name):
+        import json
+        import os
+        with open(os.path.join(self.fixture_dir, name), encoding="utf-8") as fh:
+            return json.load(fh).get("data") or {}
+
+    def _pages(self, path):
+        if path == CATEGORY_ASSETS_PATH:
+            return ["category_assets.json"]
+        if path == CAMPAIGNS_PATH:
+            return ["campaigns_p1.json", "campaigns_p2.json"]
+        if path.endswith("/products"):
+            return ["products.json"]
+        if path == ORDERS_PATH:
+            return ["orders_p1.json", "orders_p2.json"]
+        if path.startswith(CAMPAIGNS_PATH + "/"):
+            return ["campaign_detail.json"]
+        raise KeyError(f"no mock for {path}")
+
+    def request(self, method, path, query=None, body=None):
+        self.calls.append((method, path))
+        return self._load(self._pages(path)[0])
+
+    def paginate(self, method, path, query=None, body=None, max_pages=50):
+        self.calls.append((method, path))
+        for name in self._pages(path)[:max_pages]:
+            yield self._load(name)
+
+
+def _main(argv=None):
+    import argparse
+    import json
+    import os
+
+    p = argparse.ArgumentParser(description="WS6 TAP dry run on mock data (no network, no token)")
+    p.add_argument("--fixtures", default=os.path.join(os.path.dirname(__file__), "..", "tests", "fixtures", "ws6"))
+    a = p.parse_args(argv)
+    c = MockClient(a.fixtures)
+    cipher = vn_cipher(c)
+    camps = list_campaigns(c, cipher)
+    first = camps[0]["campaign_id"]
+    out = {"campaigns": camps,
+           "products": list_campaign_products(c, cipher, first),
+           "orders": search_orders(c, cipher)}
+    print(json.dumps({k: len(v) for k, v in out.items()}))
+    for o in out["orders"]:
+        print(f"{o['name']}  {o['settle_status']:10} partner={o['partner_commission']:>9.0f} "
+              f"creator={o['creator_commission']:>9.0f} actual={o['commission_is_actual']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

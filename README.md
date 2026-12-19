@@ -11,5 +11,14 @@ Thin Connector Custom App cho nền tảng **eCentric KOC & Affiliate** trên **
 
 ## Cài đặt lên Frappe Cloud Private Bench
 1. Frappe Cloud Dashboard → chọn **Bench** → **Apps** → **Add App** → **Add from GitHub**.
-2. Chọn repository `Boxme-Global/ecentric_tiktok`, nhánh **`main`** → **Deploy**.
+2. Chọn repository `Boxme-Global/eCentric_Connector`, nhánh **`main`** → **Deploy**.
 3. Sau khi bench build xong, vào **Site (`ecentric-partners.s.frappe.cloud`)** → **Apps** → **Install App** → chọn `ecentric_tiktok`.
+
+## Phát hành bản mới (bắt buộc trước mỗi lần build trên Frappe Cloud)
+Frappe Cloud chỉ đề xuất cập nhật app khi version tăng và có tag tương ứng.
+1. Trong PR, tăng version ở **cả hai** chỗ: `ecentric_tiktok/__init__.py` (`__version__`) và `pyproject.toml` (`version`). CI chặn nếu hai số lệch nhau.
+2. Merge PR vào `main`. Workflow `release` tự tạo tag `v<version>` và GitHub Release (bỏ qua nếu tag đã có).
+3. Trên Frappe Cloud: Bench → Apps → nút làm mới (Fetch latest updates) → Deploy → cập nhật site.
+4. Kiểm tra: `/api/method/frappe.utils.change_log.get_versions` trả đúng version mới.
+
+Khai báo `[tool.bench.frappe-dependencies]` phải dùng cận trên ổn định (`<17.0.0`), không dùng `<17.0.0-dev`, nếu không Frappe Cloud từ chối đổi nhánh.

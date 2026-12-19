@@ -15,6 +15,9 @@ Prototype: https://claude.ai/artifact/BFmf3hJWkxSD83cZ3aRZRF (artboards "tab Đ�
 | Zalo ZNS | `adapters/zalo.py` is a stub that reports Sent without sending | real ZNS adapter (OA, approved template, phone number) — new work |
 | Routing rules | `messaging/router.py` (quiet hours, fallback, dedup) | router checks ZNS by Zalo uid; ZNS needs a phone number: fix |
 
+## Who sends (owner decision 2026-12-19)
+Ops has full rights to create, start, pause and cancel waves. Brand can only propose KOCs / waves (a Draft wave Ops reviews). Later, when the platform opens to outside brands, Brand may send directly (KaloBoost-style): keep the send permission a role check, not hard-coded.
+
 ## Wave model
 - Steps (ordered, per wave): `channel`, `delay_days` (0 = now), `condition` (`not_accepted` | `not_replied` | `always`), template / ZNS template + param map.
 - Default (owner to confirm): 1 TikTok invite now → 2 Zalo personal after 2 days if not accepted (now for KOCs without a TikTok open ID) → 3 ZNS after 3 days if not replied, off by default.

@@ -302,5 +302,31 @@ class BusyGateTests(unittest.TestCase):
             cr._assert_not_busy()
 
 
+    def test_search_gap_blocks_then_expires(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"TIKTOK_SEARCH_GAP": "120"}):
+            cr._assert_not_busy()
+            cr._mark_searched()
+            with self.assertRaises(Exception) as ctx:
+                cr._assert_not_busy()
+            self.assertIn("spaced out", str(ctx.exception))
+            self.cache[cr.GAP_KEY] = 1.0  # long past
+            cr._assert_not_busy()
+
+    def test_search_gap_config_is_validated(self):
+        from unittest import mock
+        for raw, want in (("0", 0), ("300", 300), ("abc", cr.DEFAULT_GAP), ("-5", cr.DEFAULT_GAP), ("99999", cr.DEFAULT_GAP)):
+            with mock.patch.dict(os.environ, {"TIKTOK_SEARCH_GAP": raw}):
+                self.assertEqual(cr.search_gap_seconds(), want)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(cr.search_gap_seconds(), cr.DEFAULT_GAP)
+
+    def test_gap_zero_disables_gate(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"TIKTOK_SEARCH_GAP": "0"}):
+            cr._mark_searched()
+            cr._assert_not_busy()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -209,6 +209,64 @@ def _goal(goal):
     return {"type": gtype, "metric": metric, "target": target}
 
 
+# Auto follow-up ("Tự động theo dõi"): waves only invite; reminders come from this per-campaign switch.
+# Follow-up texts use the Deplao bridge vocabulary ({nickname} {campaign} {smart_link}), rendered at send time.
+FOLLOWUP_TEXTS = (
+    "Chào {nickname}, mình nhắn lại về chiến dịch {campaign}. Bạn xem chi tiết và đăng ký tại {smart_link} nhé.",
+    "{nickname} ơi, chiến dịch {campaign} vẫn đang nhận KOC. Nếu bạn quan tâm, đăng ký tại {smart_link} nha.",
+)
+AUTOMATION_DEFAULT = {"reply": {"on": True, "after_days": 3, "max": 2, "switch_channel": False},
+                      "sample": {"on": False}, "post": {"on": False, "after_days": 7, "repeat_days": 3}}
+
+
+def _int_in(v, lo, hi, label):
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = lo - 1
+    if not lo <= n <= hi:
+        frappe.throw(_("{0} must be between {1} and {2}").format(label, lo, hi))
+    return n
+
+
+def _automation(auto):
+    """Normalise {reply: {on, after_days, max, switch_channel}, sample: {on}, post: {on, after_days, repeat_days}}."""
+    if auto in (None, ""):
+        return None
+    auto = auto or {}
+    d = AUTOMATION_DEFAULT
+    r, sm, po = auto.get("reply") or {}, auto.get("sample") or {}, auto.get("post") or {}
+    return {
+        "reply": {"on": bool(r.get("on", d["reply"]["on"])),
+                  "after_days": _int_in(r.get("after_days", 3), 1, 30, _("Reply reminder days")),
+                  "max": _int_in(r.get("max", 2), 0, 2, _("Reply reminders")),
+                  "switch_channel": bool(r.get("switch_channel", False))},
+        "sample": {"on": bool(sm.get("on", False))},
+        "post": {"on": bool(po.get("on", False)),
+                 "after_days": _int_in(po.get("after_days", 7), 1, 60, _("Post reminder days")),
+                 "repeat_days": _int_in(po.get("repeat_days", 3), 1, 30, _("Post reminder repeat days"))},
+    }
+
+
+def _campaign_policy(campaign):
+    raw = frappe.db.get_value("KOC Campaign", campaign, "notification_policy_json") or ""
+    try:
+        v = json.loads(raw) if raw else {}
+    except ValueError:
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+
+def _followups_from(auto, sched):
+    """Reply automation -> the wave follow-up fields the bridge already runs (unless the UI set them)."""
+    if not auto or not auto["reply"]["on"] or auto["reply"]["max"] < 1 or "followup_1_text" in sched:
+        return {}
+    out = {"followup_1_text": FOLLOWUP_TEXTS[0], "followup_1_after_days": auto["reply"]["after_days"]}
+    if auto["reply"]["max"] >= 2:
+        out.update(followup_2_text=FOLLOWUP_TEXTS[1], followup_2_after_days=auto["reply"]["after_days"])
+    return out
+
+
 def _wave_meta(raw):
     """channels_json holds {"channels", "goal", "source"}; early waves stored the bare channel list."""
     try:
@@ -241,10 +299,15 @@ def load_recipients(campaign, creator_keys, wave=None, rules=None):
                                                    fields=fields, limit_page_length=len(creator_keys))}
     if not creators:
         return []
-    # Child table read with an explicit scope (only creators already returned by get_list); reduced to a boolean.
-    phones = {r.parent for r in frappe.get_all("KOC Creator Contact", filters={
-        "parent": ["in", list(creators)], "parenttype": "KOC Creator", "channel": ["in", ["Phone", "Zalo"]]},
-        fields=["parent"], limit_page_length=0)}
+    # Child table read with an explicit scope (only creators already returned by get_list). Values go only into
+    # rec["private"], which plan_wave keeps out of every returned preview (masked there, real only in job text).
+    phones, private = set(), {}
+    for r in frappe.get_all("KOC Creator Contact", filters={
+            "parent": ["in", list(creators)], "parenttype": "KOC Creator", "channel": ["in", ["Phone", "Zalo"]]},
+            fields=["parent", "channel", "value"], order_by="idx asc", limit_page_length=0):
+        phones.add(r.parent)
+        key = "sdt" if r.channel == "Phone" else "nick_zalo"
+        private.setdefault(r.parent, {}).setdefault(key, r.value or "")
     rels = {}
     for r in frappe.get_list("KOC Zalo Relationship", filters={"creator": ["in", creator_keys]},
                              fields=["creator", "sender", "is_friend", "blocks_strangers", "last_sent_at",
@@ -270,7 +333,8 @@ def load_recipients(campaign, creator_keys, wave=None, rules=None):
             continue
         out.append({
             "creator_key": key, "handle": c.handle or "", "name": c.nickname or c.handle or "",
-            "has_phone": key in phones, "zalo_relationships": rels.get(key, []), "senders": senders,
+            "has_phone": key in phones, "private": private.get(key, {}),
+            "zalo_relationships": rels.get(key, []), "senders": senders,
             "zalo_oa": {"is_follower": bool(c.zalo_oa_uid)},
             "tiktok": {"open_id": c.get("tiktok_open_id") or "", "im_uid": c.tiktok_im_uid or ""},
             "blacklisted": bool(c.is_system_blacklisted), "other_wave": rules["other_wave"] and key in other,
@@ -286,7 +350,7 @@ def _build(campaign, source, send_mode, channels, tiktok_invite, include_conside
     try:
         plan = P.plan_wave(campaign, recipients, send_mode, _json(channels, []), zns_templates=zns_template_rows(),
                            tiktok_invite=_json(tiktok_invite, None), include_consider=_json(include_consider, []),
-                           exclude=_json(exclude, []), values=_json(values, {}))
+                           exclude=_json(exclude, []), values=_default_values(campaign, _json(values, {})))
     except P.WavePlanError as exc:
         frappe.throw(str(exc))
     plan["source"] = meta
@@ -319,21 +383,24 @@ def _invite_conflicts(plan):
 
 @_whitelist
 def wave_preview(campaign, source, send_mode="ordered", channels=None, tiktok_invite=None,
-                 include_consider=None, exclude=None, values=None, schedule=None, goal=None, exclude_rules=None):
+                 include_consider=None, exclude=None, values=None, schedule=None, goal=None, exclude_rules=None,
+                 automation=None):
     _require_ops(campaign)
     _schedule(_json(schedule, {}))  # same errors at review as at start
     _goal(_json(goal, None))
+    _automation(_json(automation, None))
     plan = _build(campaign, source, send_mode, channels, tiktok_invite, include_consider, exclude, values, exclude_rules)
     if plan.get("tiktok_invite"):
         plan["tiktok_invite"]["conflict"] = _invite_conflicts(plan)
     plan.pop("seed", None)
+    plan.pop("_private", None)  # real phone / Zalo values never leave the server
     return plan
 
 
 @_whitelist
 def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="ordered", channels=None,
                tiktok_invite=None, include_consider=None, exclude=None, values=None, title=None, schedule=None,
-               goal=None, exclude_rules=None, draft=0, wave=None):
+               goal=None, exclude_rules=None, draft=0, wave=None, automation=None):
     """Create the wave and its jobs. draft=1 saves a Draft wave (settings only, no job, no plan_key needed);
     wave=<Draft name> later starts that draft instead of creating a new wave."""
     _require_ops(campaign)
@@ -341,6 +408,8 @@ def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="orde
         frappe.throw(_("request_id is required"))
     sched = _schedule(_json(schedule, {}))
     wave_goal = _goal(_json(goal, None))
+    auto = _automation(_json(automation, None)) or _automation(_campaign_policy(campaign).get("automation"))
+    sched.update(_followups_from(auto, sched))
     existing = frappe.get_list(WAVE, filters={"campaign": campaign, "request_id": request_id},
                                fields=["name"], limit_page_length=1)
     if existing:  # double click / retry: same answer, nothing new
@@ -362,7 +431,8 @@ def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="orde
         _source_creators(campaign, request["source"])  # a draft must still point at a real audience
         doc = {"doctype": WAVE, "title": title or _("Outreach wave"), "campaign": campaign,
                "channel": "Multi-Channel Policy", "send_mode": send_mode, "status": "Draft", "request_id": request_id,
-               "channels_json": json.dumps({"draft": request, "goal": wave_goal}, ensure_ascii=False), **sched}
+               "channels_json": json.dumps({"draft": request, "goal": wave_goal, "automation": auto},
+                                           ensure_ascii=False), **sched}
         d = frappe.get_doc({k: v for k, v in doc.items() if v is not None and _wave_field(k)}).insert()
         frappe.db.commit()
         return {"wave": d.name, "jobs_created": 0, "invites_created": 0, "draft": True}
@@ -384,7 +454,8 @@ def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="orde
         "status": "Sending", "started_at": start_at or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "sender_pool": [{"sender": s} for s in senders],
         "channels_json": json.dumps({"channels": plan["channels"], "goal": wave_goal, "source": src,
-                                     "rules": plan["rules"], "start_at": start_at}, ensure_ascii=False),
+                                     "rules": plan["rules"], "start_at": start_at, "automation": auto},
+                                    ensure_ascii=False),
         "request_id": request_id, "total_targets": plan["counts"]["send"],
         "source_audience": src.get("source_audience"),
         "member_stages_filter": ", ".join(src.get("stages") or []) or None,
@@ -432,6 +503,20 @@ def _wave_field(k):
     return k in BASE_WAVE_FIELDS or _has(WAVE, k)
 
 
+@frappe.whitelist(methods=["GET", "POST"]) if frappe else (lambda f: f)
+def campaign_automation(campaign, automation=None):
+    """Read (no automation) or save the campaign's auto follow-up switch; later waves inherit it."""
+    _require_ops(campaign)
+    policy = _campaign_policy(campaign)
+    new = _automation(_json(automation, None))
+    if new is None:
+        return _automation(policy.get("automation")) or AUTOMATION_DEFAULT
+    policy["automation"] = new  # other keys (step_channels for the outbox router) stay as they are
+    frappe.db.set_value("KOC Campaign", campaign, "notification_policy_json", json.dumps(policy, ensure_ascii=False))
+    frappe.db.commit()
+    return new
+
+
 @_whitelist
 def wave_sources(campaign):
     """Audience pickers for the wizard: AI suggestion lists saved for this campaign and member counts per stage."""
@@ -469,6 +554,19 @@ def _ensure_members(campaign, plan):
     return members
 
 
+def _invite_message(cfg, wave):
+    """One of the >= 3 invite messages, rotated per wave (one TikTok target collaboration per batch)."""
+    msgs = [m for m in (cfg.get("messages") or []) if (m or "").strip()]
+    return P.pick_template(msgs, "invite", wave) if msgs else cfg.get("message", "")
+
+
+def _default_values(campaign, values):
+    """{ten_chien_dich} defaults to the campaign name when the UI leaves it out."""
+    if not values.get("ten_chien_dich") and frappe:
+        values = dict(values, ten_chien_dich=frappe.db.get_value("KOC Campaign", campaign, "campaign_name") or "")
+    return values
+
+
 def _start_invite(plan, wave):
     """Create the TikTok invitation with WS2 collab: writes only when KOC Settings.mock_mode is off."""
     from ecentric_tiktok.affiliate import collab
@@ -489,7 +587,7 @@ def _start_invite(plan, wave):
     try:
         cplan = collab.preview(client, plan["campaign"], inv["creators"], products, end_time,
                                cfg.get("contact_email") or "", open_invites=collab.open_invites_from_offers(offers),
-                               message=cfg.get("message", ""), has_free_sample=bool(cfg.get("free_sample")))
+                               message=_invite_message(cfg, wave), has_free_sample=bool(cfg.get("free_sample")))
     except collab.PlanError as exc:
         frappe.throw(str(exc))
     ledger = {o.tiktok_invite_key: {"target_collaboration_id": o.tiktok_target_collaboration_id,

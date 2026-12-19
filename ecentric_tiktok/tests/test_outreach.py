@@ -21,10 +21,10 @@ ZALO_TPL = ["Chào {ten_koc}, mời bạn thử {san_pham}", "Hi {ten_koc}! Shop
 def channels(zns=True, order=None, zalo_templates=None, enabled=None):
     rows = [
         {"channel": "zalo_personal", "templates": zalo_templates or ZALO_TPL},
-        {"channel": "zalo_oa", "templates": ["OA: chào {ten_koc}"]},
+        {"channel": "zalo_oa", "templates": ["OA: chào {ten_koc}", "OA: hi {ten_koc}", "OA: xin chào {ten_koc}"]},
         {"channel": "zalo_zns", "zns_template_id": "T1", "zns_params": {"ten_koc": "{ten_koc}", "link": "{link_deal}"},
          "enabled": zns},
-        {"channel": "tiktok_im", "templates": ["TikTok: chào {ten_koc}"]},
+        {"channel": "tiktok_im", "templates": ["TikTok: chào {ten_koc}", "TikTok: hi {ten_koc}", "TikTok: alo {ten_koc}"]},
     ]
     for i, r in enumerate(rows):
         r["order"] = (order or P.DEFAULT_ORDER).index(r["channel"]) if order else i
@@ -163,7 +163,7 @@ class KeyAndJobsTests(unittest.TestCase):
         self.assertNotEqual(a, plan(mode="all")["plan_key"])
         self.assertNotEqual(a, plan(recs=MIX[:3])["plan_key"])
         ch = channels()
-        ch[3]["templates"] = ["TikTok: xin chào {ten_koc}"]
+        ch[3]["templates"] = ["TikTok: xin chào {ten_koc}", "TikTok: b {ten_koc}", "TikTok: c {ten_koc}"]
         self.assertNotEqual(a, plan(ch=ch)["plan_key"])
 
     def test_job_rows_one_per_koc_channel_with_dedup_key(self):
@@ -178,7 +178,7 @@ class KeyAndJobsTests(unittest.TestCase):
         self.assertTrue(all(r["status"] == "Waiting Channel" for r in rows if r["channel"] != "Zalo"))
 
     def test_tiktok_invite_is_separate_offer(self):
-        p = plan(tiktok_invite={"enabled": True, "product_ids": ["1"], "commission_pct": 15})
+        p = plan(tiktok_invite={"enabled": True, "product_ids": ["1"], "commission_pct": 15, "messages": ["m1", "m2", "m3"]})
         self.assertEqual([c["creator_key"] for c in p["tiktok_invite"]["creators"]], ["an", "binh", "chi", "dung"])
         self.assertIsNone(plan()["tiktok_invite"])
 

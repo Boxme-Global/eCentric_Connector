@@ -1,0 +1,210 @@
+"""WS6: TikTok Affiliate Partner (TAP) reads — category assets, campaigns, campaign products, TAP orders.
+
+Read-only. Partner APIs need a partner token (a TAP account authorized the app) and `category_asset_cipher`;
+they never take `shop_cipher`. The TAP token is held by the store-operations system that owns the app redirect:
+this module never exchanges or refreshes tokens. Pure functions: take a client, return plain dicts (no Frappe).
+"""
+from ecentric_tiktok.tiktok.client import TikTokApiError, TikTokClient
+
+CATEGORY_ASSETS_PATH = "/authorization/202405/category_assets"
+CAMPAIGNS_PATH = "/affiliate_partner/202405/campaigns"
+CAMPAIGN_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}"
+PRODUCTS_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}/products"
+ORDERS_PATH = "/affiliate_partner/202603/orders/search"
+
+MARKET = "VN"
+USER_TYPE_CODE = 36009005  # seller/creator token on a partner API: "your user type can not access this interface"
+CAMPAIGN_STATUSES = ("READY", "UPCOMING", "ONGOING", "CLOSED")
+CAMPAIGN_TYPES = ("MY_CAMPAIGNS", "GS_SELLING_CAMPAIGNS", "SELLER_CAMPAIGNS", "EXCLUSIVE_TIKTOK_SHOP")
+REVIEW_STATUSES = ("PENDING", "APPROVED", "REJECTED", "PENDING_CLOSED", "CLOSED")
+SETTLE_STATUSES = ("CUSTOMER UNPAID", "PENDING", "SETTLED", "INELIGIBLE", "FROZEN")
+PAGE_SIZE = 50  # TikTok allows 1-100
+MAX_ORDER_WINDOW = 90 * 86400  # TikTok serves at most 3 months per request
+
+
+class PartnerTokenRequired(Exception):
+    """The token is not a partner (TAP) token, or the partner authorized no category for this app."""
+
+
+def partner_client(**kw):
+    """TAP client: partner token, no shop cipher."""
+    return TikTokClient.from_env(token_env="TIKTOK_PARTNER_ACCESS_TOKEN", shop_cipher_env=None, **kw)
+
+
+def _check(value, allowed, name):
+    if value is not None and value not in allowed:
+        raise ValueError(f"{name} must be one of {', '.join(allowed)}")
+    return value
+
+
+def _call(fn):
+    try:
+        return fn()
+    except TikTokApiError as exc:
+        if exc.code == USER_TYPE_CODE:
+            raise PartnerTokenRequired(
+                "This TikTok token is not a TAP partner token. Use the token from the TAP account's authorization "
+                f"(request_id={exc.request_id})") from None
+        raise
+
+
+def _pages(client, method, path, query, body=None, max_pages=20):
+    return _call(lambda: list(client.paginate(method, path, query, body, max_pages=max_pages)))
+
+
+def _rate(v):
+    """TikTok rates are in 0.01% units: 1000 -> 10.0 (%)."""
+    return round(int(v) / 100, 2) if v not in (None, "") else None
+
+
+def _money(obj):
+    try:
+        return float((obj or {}).get("amount") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+# ---------- category assets ----------
+
+def list_category_assets(client, market=MARKET):
+    data = _call(lambda: client.request("GET", CATEGORY_ASSETS_PATH))
+    assets = [{"cipher": a.get("cipher"),
+               "category_id": str((a.get("category") or {}).get("id") or ""),
+               "category_name": (a.get("category") or {}).get("name"),
+               "market": (a.get("target_market") or "").upper()}
+              for a in data.get("category_assets") or [] if a.get("cipher")]
+    return [a for a in assets if not market or a["market"] == market]
+
+
+def vn_cipher(client):
+    assets = list_category_assets(client)
+    if not assets:
+        raise PartnerTokenRequired("The TAP account has not authorized any VN business category for this app")
+    return assets[0]["cipher"]
+
+
+# ---------- campaigns ----------
+
+def normalize_campaign(c):
+    return {
+        "campaign_id": str(c.get("id")),
+        "name": c.get("name"),
+        "status": c.get("status"),
+        "region": c.get("region"),
+        "start_time": c.get("campaign_start_time"),
+        "end_time": c.get("campaign_end_time"),
+        "registration_start_time": c.get("registration_start_time"),
+        "registration_end_time": c.get("registration_end_time"),
+        "commission_rate_pct": _rate(c.get("commission_rate")),
+        "description": c.get("description"),
+        "target_seller_types": c.get("target_seller_types") or [],
+        "target_shops": [s.get("code") for s in c.get("target_shops") or [] if s.get("code")],
+    }
+
+
+def list_campaigns(client, cipher, status=None, campaign_type=None, max_pages=20):
+    query = {"category_asset_cipher": cipher, "page_size": PAGE_SIZE,
+             "status": _check(status, CAMPAIGN_STATUSES, "status"),
+             "type": _check(campaign_type, CAMPAIGN_TYPES, "campaign_type")}
+    return [normalize_campaign(c) for page in _pages(client, "GET", CAMPAIGNS_PATH, query, max_pages=max_pages)
+            for c in page.get("campaigns") or []]
+
+
+def get_campaign(client, cipher, campaign_id):
+    path = CAMPAIGN_PATH.format(campaign_id=_id(campaign_id))
+    return normalize_campaign(_call(lambda: client.request("GET", path, {"category_asset_cipher": cipher})))
+
+
+def _id(v):
+    v = str(v or "").strip()
+    if not v.isdigit():
+        raise ValueError("campaign_id must be a numeric TikTok id")
+    return v
+
+
+# ---------- campaign products ----------
+
+def normalize_product(p, campaign_id):
+    return {
+        "campaign_id": str(campaign_id),
+        "product_id": str(p.get("id")),
+        "name": p.get("name"),
+        "shop_name": p.get("shop_name"),
+        "review_status": p.get("review_status"),
+        "category": (p.get("category") or {}).get("name"),
+        "lowest_price": _money(p.get("lowest_price")),
+        "highest_price": _money(p.get("highest_price")),
+        "currency": (p.get("lowest_price") or {}).get("currency") or "VND",
+        "creator_commission_pct": _rate(p.get("creator_commission_rate")),
+        "partner_commission_pct": _rate(p.get("partner_commission_rate")),
+        "total_commission_pct": _rate(p.get("total_commission_rate")),
+        "open_collab_commission_pct": _rate(p.get("open_collaboration_commission_rate")),
+        "inventory": p.get("inventory"),
+        "sample_quota": p.get("sample_quota"),
+        "units_sold": p.get("product_sales") or 0,
+        "is_available": bool(p.get("is_available")),
+        "image_url": p.get("main_image_url"),
+    }
+
+
+def list_campaign_products(client, cipher, campaign_id, review_status=None, max_pages=20):
+    cid = _id(campaign_id)
+    query = {"category_asset_cipher": cipher, "page_size": PAGE_SIZE,
+             "review_status": _check(review_status, REVIEW_STATUSES, "review_status")}
+    return [normalize_product(p, cid)
+            for page in _pages(client, "GET", PRODUCTS_PATH.format(campaign_id=cid), query, max_pages=max_pages)
+            for p in page.get("products") or []]
+
+
+# ---------- TAP orders ----------
+
+def normalize_order(o):
+    settle = (o.get("settle_status") or "").upper()
+    void = settle == "INELIGIBLE" or str(o.get("fully_return") or "").lower() == "yes"
+    actual = settle == "SETTLED"
+    pre = "actual" if actual else "estimated"
+    return {
+        "name": f"TAPORD-{o.get('id')}-{o.get('sku_id')}",  # idempotency key, one row per order SKU
+        "order_id": str(o.get("id")),
+        "sku_id": str(o.get("sku_id")),
+        "product_id": str(o.get("product_id") or ""),
+        "product_name": o.get("product_name"),
+        "campaign_id": str(o.get("campaign_id") or "") or None,
+        "creator_username": (o.get("creator_username") or "").strip().lstrip("@").lower() or None,
+        "content_type": o.get("content_type"),
+        "content_id": o.get("content_id"),
+        "quantity": int(o.get("quantity") or 0),
+        "currency": (o.get("price") or {}).get("currency") or "VND",
+        "price": _money(o.get("price")),
+        "commission_base": 0.0 if void else _money(o.get(f"{pre}_commission_base")),
+        "partner_commission": 0.0 if void else _money(o.get(f"{pre}_partner_standard_commission"))
+        + _money(o.get(f"{pre}_partner_shop_ads_commission")) + _money(o.get(f"{pre}_partner_tap_bonus_commission")),
+        "creator_commission": 0.0 if void else _money(o.get(f"{pre}_creator_standard_commission"))
+        + _money(o.get(f"{pre}_creator_shop_ads_commission")) + _money(o.get(f"{pre}_creator_tap_bonus_commission")),
+        "commission_is_actual": actual,
+        "settle_status": settle or None,
+        "create_time": o.get("create_time"),
+        "settlement_time": o.get("settlement_time"),
+        "last_update_time": o.get("last_update_time"),
+    }
+
+
+def search_orders(client, cipher, create_time_ge=None, create_time_lt=None, campaign_id=None, max_pages=50):
+    """TAP orders, one dict per order SKU. Time window must be given as a pair and span ≤ 3 months."""
+    if (create_time_ge is None) != (create_time_lt is None):
+        raise ValueError("create_time_ge and create_time_lt must be given together")
+    body = {}
+    if create_time_ge is not None:
+        ge, lt = int(create_time_ge), int(create_time_lt)
+        if not 0 < lt - ge <= MAX_ORDER_WINDOW:
+            raise ValueError("order window must be positive and at most 90 days")
+        body.update(create_time_ge=ge, create_time_lt=lt)
+    if campaign_id:
+        body["campaign_id"] = _id(campaign_id)
+    query = {"category_asset_cipher": cipher, "page_size": PAGE_SIZE}
+    rows = {}
+    for page in _pages(client, "POST", ORDERS_PATH, query, body, max_pages=max_pages):
+        for o in page.get("sku_orders") or []:
+            row = normalize_order(o)
+            rows[row["name"]] = row  # a SKU repeated across pages keeps its latest copy
+    return list(rows.values())

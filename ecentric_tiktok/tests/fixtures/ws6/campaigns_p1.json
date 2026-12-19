@@ -1,0 +1,29 @@
+{
+ "code": 0,
+ "message": "Success",
+ "request_id": "20261219FIXTURE",
+ "data": {
+  "campaigns": [
+   {
+    "id": "7360590375814268715",
+    "name": "Tết 2027 Mẹ & Bé",
+    "status": "ONGOING",
+    "campaign_start_time": 1765000000,
+    "campaign_end_time": 1767600000,
+    "registration_start_time": 1765000000,
+    "registration_end_time": 1766000000
+   },
+   {
+    "id": "7360590375814268716",
+    "name": "Sữa bột tháng 12",
+    "status": "READY",
+    "campaign_start_time": 1765000000,
+    "campaign_end_time": 1767600000,
+    "registration_start_time": 1765000000,
+    "registration_end_time": 1766000000
+   }
+  ],
+  "next_page_token": "p2",
+  "total_count": 3
+ }
+}

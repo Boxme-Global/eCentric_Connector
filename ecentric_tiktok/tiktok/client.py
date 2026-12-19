@@ -98,16 +98,17 @@ class TikTokClient:
         self._cool_down = cool_down_seconds
 
     @classmethod
-    def from_env(cls, **kw):
+    def from_env(cls, token_env="TIKTOK_SANDBOX_ACCESS_TOKEN", shop_cipher_env="TIKTOK_SANDBOX_SHOP_CIPHER", **kw):
         """Credentials from the process environment (TIKTOK_*), else Frappe site config (tiktok_*, lower case),
-        because Frappe Cloud benches have no per-site environment variables."""
+        because Frappe Cloud benches have no per-site environment variables.
+        Partner (TAP) calls pass token_env="TIKTOK_PARTNER_ACCESS_TOKEN", shop_cipher_env=None."""
         def get(name, required=True):
             val = os.environ.get(name) or _site_conf(name.lower())
             if required and not val:
                 raise MissingCredentials(f"{name} is not set (environment or site config {name.lower()})")
             return val or None
-        return cls(get("TIKTOK_APP_KEY"), get("TIKTOK_APP_SECRET"), get("TIKTOK_SANDBOX_ACCESS_TOKEN"),
-                   shop_cipher=get("TIKTOK_SANDBOX_SHOP_CIPHER", required=False), **kw)
+        return cls(get("TIKTOK_APP_KEY"), get("TIKTOK_APP_SECRET"), get(token_env),
+                   shop_cipher=get(shop_cipher_env, required=False) if shop_cipher_env else None, **kw)
 
     def __repr__(self):
         return f"TikTokClient(app_key={self.app_key!r}, shop_cipher={'set' if self.shop_cipher else 'none'})"

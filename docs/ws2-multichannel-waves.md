@@ -42,3 +42,26 @@ Funnel per campaign and per wave: Target → Sent → Replied → Accepted → S
 - ZNS: needs an OA with approved templates and phone numbers; whether marketing-style invitations to creators fit Zalo ZNS policy is not verified (chưa chắc) — check before building.
 - `adapters/zalo.py` and `adapters/tiktok_im.py` report Sent without sending when mock is off: must not be used for real waves until replaced.
 - All schema / page changes go through the CRM "one door" with owner approval.
+
+## Build round 1 (2026-12-19) — backend, agreed contract with the Ops UI
+Code: `ecentric_tiktok/outreach/plan.py` (pure planner), `report.py` (pure funnel), `api.py` (whitelisted, Ops only = write on `KOC Broadcast Campaign`). Final order: Zalo personal > Zalo OA (follower) > ZNS > TikTok IM; `send_mode` = `ordered` | `all`.
+
+| Endpoint (`ecentric_tiktok.outreach.api.*`, POST) | Input | Output |
+|---|---|---|
+| `wave_preview` | campaign, source{list\|creators[]}, send_mode, channels[{channel, order, enabled, templates[] \| zns_template_id + zns_params}], tiktok_invite{enabled, product_ids, commission_pct, free_sample, valid_days, message, contact_email}, include_consider[], exclude[], values{san_pham, hoa_hong, link_deal} | plan_key, recipients[{creator_key, handle, has_phone, zalo_personal{connected, sender, sender_label, sender_health, is_friend, is_blocked, last_sent_at, last_reply_at}, zalo_oa{is_follower}, tiktok{open_id, has_conversation}, channel_planned[], unavailable{channel: reason}, reason_if_none, group}], groups{send, consider, cannot}, by_channel_planned, rendered_preview{channel: 3 samples}, zns{eligible, ineligible{reason: n}}, tiktok_invite{creators, conflict[]}, counts |
+| `wave_start` | same as preview + plan_key, request_id, title | wave, jobs_created, invites_created (repeat request_id → same wave, nothing new) |
+| `wave_report` | campaign \| wave | funnel{target, sent, replied, accepted, sample, posted, ordered, gmv}, by_channel[{channel, sent, replied, accepted, ordered, gmv, cost}], last_sync_at |
+| `zns_templates` | — | [{template_id, name, status, params[], preview_text, unit_cost}] |
+
+Rules enforced: Zalo personal needs ≥ 3 different templates (rotated per KOC); ZNS only with an approved, fully mapped template; blacklisted never sent; consider group (other open wave, contact in 14 days) off unless included; plan_key must match the review; one job per (wave, KOC, channel) via `dedup_key`; contact values never returned (booleans only). Only Zalo personal jobs start `Queued` (bridge leases them); other channels start `Waiting Channel` until their dispatcher exists.
+
+### Schema needed on the live site (eCentric_CRM `tools/build_schema.py`, owner approval, run from the owner's Mac)
+- `KOC Broadcast Campaign`: `send_mode` (Select ordered/all), `channels_json` (Long Text), `request_id` (Data, indexed).
+- `KOC Message Job`: `channel` (Select zalo_personal/zalo_oa/zalo_zns/tiktok_im), `dedup_key` (Data, unique), `zns_template_id` (Data).
+- `KOC Zalo Relationship`: `is_blocked` (Check), `blocked_at` (Datetime).
+- New DocType `KOC ZNS Template`: template_id (unique), template_name, status (pending/approved/rejected/disabled), params_json, preview_text, unit_cost.
+- `KOC Deal Offer` `tiktok_*` fields (WS2 above) for the attached TikTok invite.
+`wave_start` refuses with "schema not deployed" until these exist; preview works today.
+
+### Next rounds
+Dispatcher for `Waiting Channel` jobs (Zalo OA, ZNS, TikTok IM via WS3 adapter), real ZNS adapter (OA token, template sync into `KOC ZNS Template`), reply/accept sync into jobs, sandbox test only with the owner's own accounts.

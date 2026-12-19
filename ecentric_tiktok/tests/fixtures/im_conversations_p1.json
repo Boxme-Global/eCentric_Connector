@@ -1,0 +1,3 @@
+{"code": 0, "message": "Success", "request_id": "202612190001", "data": {"has_more": true, "next_page_token": "tok-2", "conversations": [
+ {"id": "7451873679308620001", "creator_im_id": "2368694990397660001", "username": "be_linh_review", "avatar": "https://p16.example/a1.webp", "unread_count": 2},
+ {"id": "7451873679308620002", "creator_im_id": "2368694990397660002", "username": "anh_tuan_unbox", "avatar": "", "unread_count": 0}]}}

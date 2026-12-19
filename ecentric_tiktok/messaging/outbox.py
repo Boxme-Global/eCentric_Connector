@@ -150,6 +150,7 @@ def process_outbox_item(
         "channel": route["outbox_channel"],
         "channel_zone": route["channel_zone"],
         "sent_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "provider_message_id": (res or {}).get("provider_message_id", ""),
     }
 
 

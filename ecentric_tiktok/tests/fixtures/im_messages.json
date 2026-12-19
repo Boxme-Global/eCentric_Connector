@@ -1,0 +1,4 @@
+{"code": 0, "message": "Success", "request_id": "202612190003", "data": {"has_more": false, "next_page_token": "", "messages": [
+ {"id": "7451907556216400003", "conversation_id": "7451873679308620001", "sender_id": "2368694990397660001", "create_time": 1766110000, "conversation_index": "1735032460678903", "type": "TEXT", "content": "{\"content\": \"Dạ em nhận được mẫu rồi ạ\"}"},
+ {"id": "7451907556216400001", "conversation_id": "7451873679308620001", "sender_id": "9000000000000000001", "create_time": 1766100000, "conversation_index": "1735032460678901", "type": "TEXT", "content": "{\"content\": \"Chào bạn, shop gửi mẫu son nhé\"}"},
+ {"id": "7451907556216400002", "conversation_id": "7451873679308620001", "sender_id": "9000000000000000001", "create_time": 1766100060, "conversation_index": "1735032460678902", "type": "PRODUCT_CARD", "content": "{\"product_id\": \"1729000000000000001\"}"}]}}

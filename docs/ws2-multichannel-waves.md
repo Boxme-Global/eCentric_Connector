@@ -65,3 +65,22 @@ Rules enforced: Zalo personal needs ≥ 3 different templates (rotated per KOC);
 
 ### Next rounds
 Dispatcher for `Waiting Channel` jobs (Zalo OA, ZNS, TikTok IM via WS3 adapter), real ZNS adapter (OA token, template sync into `KOC ZNS Template`), reply/accept sync into jobs, sandbox test only with the owner's own accounts.
+
+## Dispatcher for Zalo OA / ZNS / TikTok IM (0.3.4)
+
+`ecentric_tiktok.outreach.dispatch.dispatch_waiting` runs every 5 minutes. It takes due `Waiting Channel` jobs
+of `Sending` waves inside the wave's send hours, claims each with a conditional update (at-most-once) and sends
+it through the channel adapter.
+
+| Result | Job |
+|---|---|
+| provider message id returned | Sent (`external_msg_id`) |
+| mock mode | Skipped, `MOCK_MODE` (never a fake Sent) |
+| channel switched off / not configured (`TIKTOK_IM_DISABLED`, `ZALO_API_DISABLED`, `ZNS_NOT_CONFIGURED`, `OA_SENDER_NOT_READY`) | back to Waiting Channel, retried after 60 min |
+| retryable error | Waiting Channel, backoff 15/30 min, Failed after 3 attempts |
+| unknown outcome (network, crash) | Unknown, never resent |
+
+ZNS (`adapters/zns.py`): only `approved` KOC ZNS Template rows, every param must have a value, phone normalised
+to 84xxxxxxxxx, `tracking_id` = job name. Credentials from site config `zalo_oa_access_token`
+(optional `zalo_zns_endpoint`, `zalo_zns_mode=development`). The request shape follows public SDK docs and must be
+checked against Zalo's official ZNS docs before the first real send. Zalo OA has no real sender yet.

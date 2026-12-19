@@ -938,6 +938,16 @@ def get_ai_status():
     user = _assert_internal_ops_user()
     can_manage = is_manager_user(user)
     can_invoke = bool(set(frappe.get_roles(user)) & OPS_WRITE_ROLES)
+    if not (can_manage or can_invoke):
+        # Read-only roles (KOC Viewer) learn nothing about the provider, models, limits or quota.
+        return {
+            "provider": "", "configured": False, "key_fingerprint": "", "kill_switch": False,
+            "analysis_model": "", "decision_model": "", "enable_batch_cache": False,
+            "fallback_heuristic": False,
+            "allowlists": {"openrouter_analysis": [], "openrouter_decision": [],
+                           "gemini_analysis": [], "gemini_decision": []},
+            "limits": {}, "quota": {}, "can_manage": False, "can_invoke_ai": False,
+        }
     runtime_cfg, guard_store = _load_ai_context()
     return {
         "provider": runtime_cfg["provider"],

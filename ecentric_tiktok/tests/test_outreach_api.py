@@ -352,6 +352,19 @@ class WaveFlowTests(unittest.TestCase):
         with self.assertRaises(FakeFrappe.ValidationError):  # a started wave is no longer a draft
             api.wave_start("KCP-1", {"lists": ["SEG-AI-1"]}, p["plan_key"], "d-3", channels=self.ZCH, wave=res["wave"])
 
+    def test_saving_a_resumed_draft_updates_it(self):
+        res = api.wave_start("KCP-1", {"lists": ["SEG-AI-1"]}, request_id="d-1", channels=self.ZCH, draft=1,
+                             title="First", schedule=self.SCHED)
+        again = api.wave_start("KCP-1", {"creators": ["C1"]}, request_id="d-2", channels=self.ZCH, draft=1,
+                               title="Second", schedule=self.SCHED, wave=res["wave"])
+        self.assertEqual(again["wave"], res["wave"])
+        self.assertTrue(again["draft"])
+        self.assertEqual(len(self.f.tables["KOC Broadcast Campaign"]), 1)
+        wave = self.f.tables["KOC Broadcast Campaign"][0]
+        self.assertEqual(wave["status"], "Draft")
+        self.assertEqual(wave["title"], "Second")
+        self.assertEqual(json.loads(wave["channels_json"])["draft"]["source"], {"creators": ["C1"]})
+
     def test_start_at_delays_jobs(self):
         _, res = self.start({"creators": ["C2"]}, schedule={"start_at": "2099-01-01 09:00",
                                                             "followup_after_days": 0, "followup_1_text": "x"})

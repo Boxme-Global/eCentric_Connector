@@ -426,9 +426,16 @@ def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="orde
                "exclude_rules": _json(exclude_rules, {}), "schedule": _json(schedule, {})}
     start_at = sched.pop("start_at", None)
     if int(draft or 0):
-        if draft_doc:
-            frappe.throw(_("This wave is already a draft"))
         _source_creators(campaign, request["source"])  # a draft must still point at a real audience
+        if draft_doc:  # saving a resumed draft again: update it, never a second draft
+            d = frappe.get_doc(WAVE, draft_doc)
+            vals = {"title": title, "send_mode": send_mode, **sched,
+                    "channels_json": json.dumps({"draft": request, "goal": wave_goal, "automation": auto},
+                                                ensure_ascii=False)}
+            d.update({k: v for k, v in vals.items() if v is not None and _wave_field(k)})
+            d.save()
+            frappe.db.commit()
+            return {"wave": d.name, "jobs_created": 0, "invites_created": 0, "draft": True}
         doc = {"doctype": WAVE, "title": title or _("Outreach wave"), "campaign": campaign,
                "channel": "Multi-Channel Policy", "send_mode": send_mode, "status": "Draft", "request_id": request_id,
                "channels_json": json.dumps({"draft": request, "goal": wave_goal, "automation": auto},

@@ -163,14 +163,19 @@ def dispatch_waiting(limit=BATCH):
                           fields=["name", "broadcast", "channel", "creator", "campaign_member", "rendered_text",
                                   "zns_template_id", "not_before", "attempts"],
                           order_by="creation asc", limit_page_length=limit * 4)
-    waves = {w.name: w for w in frappe.get_all(WAVE, filters={"name": ["in", list({j.broadcast for j in jobs}) or [""]]},
+    jobs += frappe.get_all(JOB, filters={"status": "Waiting Channel", "channel": ["in", list(CHANNELS)],
+                                         "broadcast": ["is", "not set"], "dedup_key": ["like", "KMJ:LC:%"]},
+                           fields=["name", "broadcast", "channel", "creator", "campaign_member", "rendered_text",
+                                   "zns_template_id", "not_before", "attempts"],
+                           order_by="creation asc", limit_page_length=limit * 4)  # lifecycle messages: no wave
+    waves = {w.name: w for w in frappe.get_all(WAVE, filters={"name": ["in", list({j.broadcast for j in jobs if j.broadcast}) or [""]]},
                                                fields=["name", "status", "window_start", "window_end"],
                                                limit_page_length=0)}
     settings = frappe.db.get_value("KOC Settings", "KOC Settings", ["msg_send_window_start", "msg_send_window_end"],
                                    as_dict=True) or {}
     due = []
     for j in jobs:
-        w = waves.get(j.broadcast)
+        w = waves.get(j.broadcast) if j.broadcast else frappe._dict(status="Sending", window_start=None, window_end=None)
         if not w or w.status != "Sending":
             continue
         if j.not_before and str(j.not_before)[:19] > _fmt(now):
@@ -200,7 +205,10 @@ def dispatch_waiting(limit=BATCH):
         if j.campaign_member and upd["status"] in ("Sent", "Failed", "Unknown"):
             frappe.db.set_value("KOC Campaign Member", j.campaign_member, "last_message_status", upd["status"])
         counts[upd["status"]] = counts.get(upd["status"], 0) + 1
-        touched.add(j.broadcast)
+        if j.broadcast:
+            touched.add(j.broadcast)
+        if res.get("quota"):
+            frappe.db.set_default("koc_zns_quota", json.dumps(res["quota"]))
         frappe.db.commit()
     for w in touched:
         _refresh_wave(w)

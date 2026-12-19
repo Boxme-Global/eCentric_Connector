@@ -1,0 +1,149 @@
+import datetime as dt
+import json
+import os
+import sys
+import unittest
+
+APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if APP_ROOT not in sys.path:
+    sys.path.insert(0, APP_ROOT)
+
+from ecentric_tiktok.adapters import zns  # noqa: E402
+from ecentric_tiktok.messaging import lifecycle as L  # noqa: E402
+
+NOW = dt.datetime(2026, 12, 19, 10, 0, 0)
+TPL = {"518204": {"template_id": "518204", "status": "approved"}, "9": {"template_id": "9", "status": "pending"}}
+TEXTS = ["Chào {ho_ten} a {link_tien_do}", "{ho_ten} b", "{ho_ten} c"]
+
+
+def cfg_with(event, **step):
+    cfg = L.default_cfg()
+    cfg["steps"][event] = dict({"enabled": True, "texts": {"zalo_personal": TEXTS}, "zns_template": "",
+                                "zns_params": {}}, **step)
+    return cfg
+
+
+class ValidateTests(unittest.TestCase):
+    def test_needs_three_texts_and_known_placeholders(self):
+        _, err = L.validate_cfg(cfg_with("APPROVED", texts={"zalo_personal": ["a", "b"]}), TPL)
+        self.assertTrue(any("at least 3" in e for e in err))
+        _, err = L.validate_cfg(cfg_with("APPROVED", texts={"zalo_personal": ["{nope}", "b", "c"]}), TPL)
+        self.assertTrue(any("unknown placeholder" in e for e in err))
+        clean, err = L.validate_cfg(cfg_with("APPROVED"), TPL)
+        self.assertEqual(err, [])
+        self.assertEqual(len(clean["steps"]["APPROVED"]["texts"]["zalo_personal"]), 3)
+
+    def test_zns_template_must_exist_and_params_known(self):
+        _, err = L.validate_cfg(cfg_with("SHIPPED", zns_template="404"), TPL)
+        self.assertTrue(any("does not exist" in e for e in err))
+        _, err = L.validate_cfg(cfg_with("SHIPPED", zns_template="518204", zns_params={"a": "bad"}), TPL)
+        self.assertTrue(any("parameter source" in e for e in err))
+
+    def test_garbage_input_falls_back_to_defaults(self):
+        clean, _ = L.validate_cfg("not a dict", TPL)
+        self.assertFalse(clean["enabled"])
+        self.assertEqual(set(clean["steps"]), set(L.EVENTS))
+
+
+class ChannelTests(unittest.TestCase):
+    en = {"zalo_personal": True, "zalo_zns": True}
+
+    def step(self, **kw):
+        return dict({"texts": {"zalo_personal": TEXTS}, "zns_template": "518204"}, **kw)
+
+    def test_friend_gets_personal_else_zns_else_skipped_with_reason(self):
+        friend = {"sender": "S1", "is_friend": True, "has_phone": True}
+        self.assertEqual(L.decide_channel(self.step(), friend, self.en, TPL), (L.JOB_ZALO, "S1"))
+        stranger = {"sender": "S1", "is_friend": False, "has_phone": True}
+        self.assertEqual(L.decide_channel(self.step(), stranger, self.en, TPL), (L.JOB_ZNS, None))
+        nophone = {"sender": None, "is_friend": False, "has_phone": False}
+        self.assertEqual(L.decide_channel(self.step(), nophone, self.en, TPL)[0], None)
+        self.assertEqual(L.decide_channel(self.step(zns_template="9"), stranger, self.en, TPL),
+                         (None, "ZNS_TEMPLATE_NOT_APPROVED"))
+
+    def test_channel_switch_off_blocks_it(self):
+        friend = {"sender": "S1", "is_friend": True, "has_phone": True}
+        off = {"zalo_personal": False, "zalo_zns": True}
+        self.assertEqual(L.decide_channel(self.step(), friend, off, TPL)[0], L.JOB_ZNS)
+        none = {"zalo_personal": False, "zalo_zns": False}
+        self.assertIsNone(L.decide_channel(self.step(), friend, none, TPL)[0])
+
+
+class JobTests(unittest.TestCase):
+    member = {"name": "KCM-1", "campaign": "C1", "sample_tracking_no": "GHN1", "shipping_rev": 2}
+
+    def test_text_rotation_is_stable_and_rendered(self):
+        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn")
+        a = L.make_job("SHIPPED", self.member, "K1", L.JOB_ZALO, "S1", cfg_with("SHIPPED")["steps"]["SHIPPED"], v, "K1:SHIPPED", "r2")
+        b = L.make_job("SHIPPED", self.member, "K1", L.JOB_ZALO, "S1", cfg_with("SHIPPED")["steps"]["SHIPPED"], v, "K1:SHIPPED", "r2")
+        self.assertEqual(a["rendered_text"], b["rendered_text"])
+        self.assertIn("Vinh", a["rendered_text"])
+        self.assertEqual(a["dedup_key"], "KMJ:LC:KCM-1:SHIPPED:r2")
+        self.assertEqual((a["status"], a["channel"], a["sender"]), ("Queued", "Zalo", "S1"))
+
+    def test_zns_job_carries_param_json_and_waits_for_channel(self):
+        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn")
+        step = {"texts": {}, "zns_template": "518204", "zns_params": {"customer_name": "ho_ten", "tracking_no": "ma_van_don"}}
+        job = L.make_job("SHIPPED", self.member, "K1", L.JOB_ZNS, None, step, v, "s")
+        self.assertEqual(json.loads(job["rendered_text"]), {"customer_name": "Vinh", "tracking_no": "GHN1"})
+        self.assertEqual((job["status"], job["zns_template_id"], job["sender"]), ("Waiting Channel", "518204", None))
+
+    def test_unknown_braces_stay_as_typed(self):
+        self.assertEqual(L.render("a {ho_ten} {zzz}", {"ho_ten": "V"}), "a V {zzz}")
+
+
+class EventTests(unittest.TestCase):
+    def test_stage_becomes_event_with_revision_key(self):
+        cfg = L.default_cfg()
+        ms = [{"name": "M1", "stage": "Sample Sent", "shipping_rev": 1}, {"name": "M2", "stage": "Shortlisted"},
+              {"name": "M3", "stage": "Content Live", "submitted_videos_count": 0},
+              {"name": "M4", "stage": "Content Live", "submitted_videos_count": 2}]
+        got = [(e, m["name"], x) for e, m, x in L.member_events(ms, cfg, NOW)]
+        self.assertEqual(got, [("SHIPPED", "M1", "r1"), ("VIDEO_SUBMITTED", "M4", "v2")])
+
+    def test_due_soon_and_overdue_once_per_deadline(self):
+        cfg = L.default_cfg()
+        soon = {"name": "M1", "stage": "Sample Received", "sample_received_on": NOW - dt.timedelta(days=4, hours=2),
+                "campaign": "C", "creator": "K"}
+        late = {"name": "M2", "stage": "Sample Received", "sample_received_on": NOW - dt.timedelta(days=6),
+                "campaign": "C", "creator": "K"}
+        got = {(e, m["name"]): x for e, m, x, _ in L.reminder_events([soon, late], cfg, NOW)}
+        self.assertEqual(set(got), {("DUE_SOON", "M1"), ("OVERDUE", "M2")})
+        self.assertEqual(len(got[("DUE_SOON", "M1")]), 8)
+
+    def test_no_reminders_in_quiet_hours(self):
+        late = {"name": "M2", "stage": "Sample Received", "sample_received_on": NOW - dt.timedelta(days=6)}
+        self.assertEqual(L.reminder_events([late], L.default_cfg(), NOW.replace(hour=23)), [])
+
+
+class ZnsAdapterTests(unittest.TestCase):
+    TPL = {"template_id": "T1", "status": "approved", "params_json": json.dumps(["a"])}
+
+    class Resp:
+        def __init__(self, p):
+            self.p = p
+
+        def json(self):
+            return self.p
+
+    def send(self, payload, captured=None):
+        def post(url, json=None, headers=None, timeout=None):
+            if captured is not None:
+                captured.update(json)
+            return self.Resp(payload)
+        return zns.send_zns("0987654321", self.TPL, {"a": "x"}, "KMJ-2026-000001", {"zalo_oa_access_token": "t"}, False, http_post=post)
+
+    def test_sent_keeps_quota_and_tracking_id_is_alphanumeric(self):
+        body = {}
+        res = self.send({"error": 0, "data": {"msg_id": "m1", "quota": {"dailyQuota": "500", "remainingQuota": "499"}}}, body)
+        self.assertEqual((res["status"], res["quota"]), ("Sent", {"daily": "500", "remaining": "499"}))
+        self.assertEqual(body["tracking_id"], "KMJ2026000001")
+        self.assertEqual(body["phone"], "84987654321")
+
+    def test_night_block_retries_other_codes_are_final(self):
+        self.assertEqual(self.send({"error": -133, "message": "night"})["status"], "Failed Retryable")
+        self.assertEqual(self.send({"error": -109, "message": "bad template"})["status"], "Failed Permanent")
+
+
+if __name__ == "__main__":
+    unittest.main()

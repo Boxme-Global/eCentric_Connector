@@ -117,7 +117,7 @@ class ZnsTests(unittest.TestCase):
         res = D.send_one(zns_job({"ten_koc": "a", "link_deal": "b"}), {"phone": "0909 123 456"}, c)
         self.assertEqual((res["status"], res["provider_message_id"]), ("Sent", "z-9"))
         self.assertEqual(seen["phone"], "84909123456")
-        self.assertEqual(seen["tracking_id"], "KMJ-1")
+        self.assertEqual(seen["tracking_id"], "KMJ1")  # Zalo: letters and digits only
         bad = D.send_one(zns_job({"ten_koc": "a", "link_deal": "b"}), {"phone": "0909123456"},
                          ctx(zns_post=lambda *a, **k: Resp({"error": -124, "message": "token"}))[0])
         self.assertEqual((bad["status"], bad["error_code"]), ("Failed Permanent", "ZNS_-124"))

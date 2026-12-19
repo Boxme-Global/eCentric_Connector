@@ -30,7 +30,8 @@ scheduler_events = {
         # WS4: TikTok sample applications + affiliate orders (read-only, idempotent)
         "*/30 * * * *": ["ecentric_tiktok.affiliate.sync.poll"],
         # WS2: outreach jobs on Zalo OA / ZNS / TikTok IM (mock mode = Skipped, never a fake Sent)
-        "*/5 * * * *": ["ecentric_tiktok.outreach.dispatch.dispatch_waiting"],
+        "*/5 * * * *": ["ecentric_tiktok.messaging.lifecycle.emit_lifecycle_events",
+                        "ecentric_tiktok.outreach.dispatch.dispatch_waiting"],
         "30 3 * * *": ["ecentric_tiktok.affiliate.sync.poll_deep"],
         "0 4 * * *": [
             "ecentric_tiktok.tiktok.gateway.sync_shoppable_video_stats",

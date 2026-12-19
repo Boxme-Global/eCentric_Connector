@@ -298,6 +298,10 @@ class AudiencesTests(unittest.TestCase):
         viewer_status = get_ai_status()
         self.assertEqual(viewer_status["key_fingerprint"], "")
         self.assertFalse(viewer_status["can_invoke_ai"])
+        self.assertEqual(viewer_status["provider"], "")
+        self.assertEqual(viewer_status["limits"], {})
+        self.assertEqual(viewer_status["quota"], {})
+        self.assertEqual(viewer_status["decision_model"], "")
         with self.assertRaises(frappe_stub.PermissionError):
             test_ai_provider_connection()
         frappe_stub.conf = {}

@@ -21,6 +21,7 @@ MAX_PRODUCTS = 100         # create 202508: products max length
 MIN_RATE_BPS = 100         # target_commission_rate in hundredths of a percent, minimum 1%
 MAX_RATE_BPS = 10000
 MIN_LEAD_SECONDS = 3600    # end_time must be at least 1 hour ahead
+MAX_MESSAGE = 500          # CRM contract (koc_brand_affiliate.send_invites)
 
 SKIP_DUPLICATE = "duplicate"
 SKIP_NO_OPEN_ID = "no_open_id"
@@ -97,17 +98,21 @@ def check_conflicts(client, open_ids, product_ids):
 
 
 def preview(client, campaign, creators, products, end_time, contact_email, open_invites=None,
-            message="", has_free_sample=False, sample_approval_exempt=False, now=None):
+            message="", has_free_sample=False, sample_approval_exempt=False, blocked=None, now=None):
     """Build the invitation plan. Never writes. ``client`` may be None to skip the TikTok conflict check.
 
     creators: [{"creator", "campaign_member", "open_id", "handle"}]; products: [{"product_id", "rate_bps"}].
+    blocked: {open_id: reason} for creators the CRM excludes (e.g. "partner", "blacklist").
     Returns a plan dict; ``plan["key"]`` is what the owner confirms and ``execute`` checks.
     """
+    if len(message or "") > MAX_MESSAGE:
+        raise PlanError(f"message longer than {MAX_MESSAGE} characters")
     now = int(now if now is not None else _dt.datetime.now(_dt.timezone.utc).timestamp())
     products = [{"product_id": str(p["product_id"]).strip(), "rate_bps": p["rate_bps"]} for p in products]
     _validate_offer(products, end_time, contact_email, now)
     product_ids = [p["product_id"] for p in products]
     open_invites = open_invites or {}
+    blocked = blocked or {}
 
     skipped, keep, seen = [], [], set()
     for c in creators:
@@ -116,6 +121,9 @@ def preview(client, campaign, creators, products, end_time, contact_email, open_
             skipped.append(dict(c, reason=SKIP_NO_OPEN_ID))
         elif oid in seen:
             skipped.append(dict(c, reason=SKIP_DUPLICATE))
+        elif oid in blocked:
+            seen.add(oid)
+            skipped.append(dict(c, open_id=oid, reason=str(blocked[oid])))
         else:
             seen.add(oid)
             refs = sorted({open_invites[(oid, pid)] for pid in product_ids if (oid, pid) in open_invites})

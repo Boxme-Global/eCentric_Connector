@@ -13,7 +13,7 @@ Prototype (4 steps, owner review): https://claude.ai/artifact/BFmf3hJWkxSD83cZ3a
 ## Interface (`ecentric_tiktok/affiliate/collab.py`)
 | Function | Calls | Notes |
 |---|---|---|
-| `preview(client, campaign, creators, products, end_time, contact_email, open_invites, ...)` | `conflicts/check` 202605, 1 call per 50 creators | read-only; `client=None` skips the TikTok check; returns plan with `key`, `batches`, `skipped`, `counts` |
+| `preview(client, campaign, creators, products, end_time, contact_email, open_invites, blocked, ...)` | `conflicts/check` 202605, 1 call per 50 creators | read-only; `client=None` skips the TikTok check; returns plan with `key`, `batches`, `skipped`, `counts` |
 | `execute(client, plan, confirm_key, ledger)` | `target_collaborations` 202508 + `.../link` 202509 per batch | refuses unless the plan had the TikTok check, `client.allow_write`, and `confirm_key == plan["key"]` |
 | `open_invites_from_offers(offers)` | — | `(open_id, product_id) → KDO name` for offers not Declined/Expired |
 | `deal_offer_rows(plan, result)` | — | `KOC Deal Offer` inserts for invited creators |
@@ -28,6 +28,7 @@ Prototype (4 steps, owner review): https://claude.ai/artifact/BFmf3hJWkxSD83cZ3a
 ## Safety
 - All HTTP through `TikTokClient` (WS0). `conflicts/check` is added to the client's read suffixes (it only reads).
 - Writes only with `allow_write=True`, sandbox shop, owner confirmation. No token refresh, no app settings touched. VN only.
+- CRM exclusions (`blocked`: partner, blacklist) skip with their own reason; message ≤ 500 chars.
 - Validation: 1–100 products, unique, rate 100–10000 bps integer; end time ≥ 1 h ahead; seller contact email required; ≤ 50 open IDs per create.
 
 ## CRM changes needed (not applied; owner approval, one door in eCentric_CRM)

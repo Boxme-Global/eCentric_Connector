@@ -117,12 +117,20 @@ class PreviewTests(unittest.TestCase):
             dict(products=[]),
             dict(end_time=NOW + 60),
             dict(contact_email=""),
+            dict(message="x" * 501),
         ]
         for case in bad:
             args = dict(products=PRODUCTS, end_time=END, contact_email="b@example.com")
             args.update(case)
-            with self.assertRaises(collab.PlanError, msg=str(case)):
-                collab.preview(None, "K", creators(2), args["products"], args["end_time"], args["contact_email"], now=NOW)
+            with self.assertRaises(collab.PlanError, msg=str(case)[:80]):
+                collab.preview(None, "K", creators(2), args["products"], args["end_time"], args["contact_email"],
+                               message=case.get("message", ""), now=NOW)
+
+    def test_crm_blocked_creators_are_skipped_with_reason(self):
+        plan = plan_for(creators(4), blocked={"oid-001": "blacklist", "oid-002": "partner"})
+        self.assertEqual(plan["counts"]["invite"], 2)
+        self.assertEqual({s["open_id"]: s["reason"] for s in plan["skipped"]},
+                         {"oid-001": "blacklist", "oid-002": "partner"})
 
 
 class ExecuteTests(unittest.TestCase):

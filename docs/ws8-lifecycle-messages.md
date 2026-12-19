@@ -89,13 +89,24 @@ Connector (app):
    against the template-management docs before build).
 5. `hooks.py`: crons above; version bump.
 
-CRM:
-1. `KOC Settings.lifecycle_messages_json` (one Long Text): per event `{enabled, personal_on, text, zns_template,
-   zns_params{param: placeholder}}`.
-2. `/ops/koc-settings?tab=zalo` "Tin Zalo": channel status (Zalo personal nicks, ZNS token / quota / last error,
-   buttons Kiểm tra and Đồng bộ mẫu) + one row per event with switch and Gửi thử; editing a row opens a side
-   panel (text template, ZNS template, parameter mapping, preview). One tab layer.
-3. Member detail shows the last lifecycle message and its status.
+CRM (three tabs in `/ops/koc-settings`, still one tab layer; prototype reviewed separately):
+1. **Kênh** (`?tab=channels`): list of `KOC Channel Config` rows (Zalo personal, Zalo ZNS, TikTok IM, Email/portal;
+   add from a catalog: Zalo OA, Messenger, TikTok for Business), status (ready / mock / error / off), summary,
+   on/off switch. Row → side panel: details (nicks for Zalo personal; token state, quota, last error for ZNS),
+   buttons Kiểm tra, Đồng bộ mẫu (ZNS), Bỏ kênh. Tokens stay in site config, never on the page.
+2. **Mẫu tin** (`?tab=templates`): one library for every channel, filter by channel and status. Row → side panel
+   to view and edit. Text templates (Zalo personal, TikTok IM…) are usable at once. ZNS templates follow
+   Nháp → Gửi Zalo duyệt → Chờ duyệt → Đã duyệt / Bị từ chối (reason shown); an approved ZNS template keeps its
+   content and only its parameter mapping can change; to change content, copy it into a new draft.
+   Storage: new DocType `KOC Message Template` (channel, title, body, status, zalo_template_id, params_json
+   {zalo_param: placeholder}, reject_reason); existing `KOC ZNS Template` (empty on live) is folded into it.
+3. **Tin theo bước** (`?tab=steps`): per event a Zalo personal template, a ZNS template (approved only) and an
+   on/off switch, plus Gửi thử. Stored in `KOC Settings.lifecycle_messages_json` as
+   `{event: {enabled, personal_template, zns_template}}`.
+4. Member detail shows the last lifecycle message and its status.
+
+Submitting a ZNS template to Zalo uses the template-management permission ("create template" API); endpoint and
+body to be confirmed against the docs before build. Until then, register in the Zalo console and use Đồng bộ mẫu.
 
 ## Acceptance
 

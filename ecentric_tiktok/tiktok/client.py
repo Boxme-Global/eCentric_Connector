@@ -29,6 +29,19 @@ class WriteNotAllowed(Exception):
     pass
 
 
+class MissingCredentials(KeyError):
+    """Subclass of KeyError so callers that caught the old os.environ KeyError keep working."""
+
+
+def _site_conf(key):
+    try:
+        import frappe
+        conf = getattr(frappe, "conf", None) or {}
+        return conf.get(key)
+    except ImportError:
+        return None
+
+
 class RateLimiter:
     """Thread-safe spacing between calls plus a shared cool-down after a 429."""
 
@@ -84,9 +97,15 @@ class TikTokClient:
 
     @classmethod
     def from_env(cls, **kw):
-        env = os.environ
-        return cls(env["TIKTOK_APP_KEY"], env["TIKTOK_APP_SECRET"], env["TIKTOK_SANDBOX_ACCESS_TOKEN"],
-                   shop_cipher=env.get("TIKTOK_SANDBOX_SHOP_CIPHER"), **kw)
+        """Credentials from the process environment (TIKTOK_*), else Frappe site config (tiktok_*, lower case),
+        because Frappe Cloud benches have no per-site environment variables."""
+        def get(name, required=True):
+            val = os.environ.get(name) or _site_conf(name.lower())
+            if required and not val:
+                raise MissingCredentials(f"{name} is not set (environment or site config {name.lower()})")
+            return val or None
+        return cls(get("TIKTOK_APP_KEY"), get("TIKTOK_APP_SECRET"), get("TIKTOK_SANDBOX_ACCESS_TOKEN"),
+                   shop_cipher=get("TIKTOK_SANDBOX_SHOP_CIPHER", required=False), **kw)
 
     def __repr__(self):
         return f"TikTokClient(app_key={self.app_key!r}, shop_cipher={'set' if self.shop_cipher else 'none'})"

@@ -126,5 +126,43 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(list(c2.paginate("GET", "/x/list", max_pages=2))), 2)
 
 
+
+class FromEnvTests(unittest.TestCase):
+    KEYS = ("TIKTOK_APP_KEY", "TIKTOK_APP_SECRET", "TIKTOK_SANDBOX_ACCESS_TOKEN", "TIKTOK_SANDBOX_SHOP_CIPHER")
+
+    def setUp(self):
+        import ecentric_tiktok.tiktok.client as mod
+        self.mod = mod
+        saved = {k: os.environ.pop(k, None) for k in self.KEYS}
+        orig = mod._site_conf
+        self.conf = {}
+        mod._site_conf = self.conf.get
+
+        def restore():
+            mod._site_conf = orig
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+        self.addCleanup(restore)
+
+    def test_reads_site_config_when_env_missing(self):
+        self.conf.update(tiktok_app_key="k", tiktok_app_secret="s", tiktok_sandbox_access_token="t",
+                         tiktok_sandbox_shop_cipher="c")
+        c = TikTokClient.from_env()
+        self.assertEqual((c.app_key, c.shop_cipher), ("k", "c"))
+
+    def test_env_wins_over_site_config(self):
+        self.conf.update(tiktok_app_key="conf", tiktok_app_secret="s", tiktok_sandbox_access_token="t")
+        os.environ["TIKTOK_APP_KEY"] = "env"
+        self.addCleanup(os.environ.pop, "TIKTOK_APP_KEY", None)
+        self.assertEqual(TikTokClient.from_env().app_key, "env")
+
+    def test_missing_credentials_is_clear_and_secret_free(self):
+        self.conf.update(tiktok_app_key="k", tiktok_app_secret="SECRET-1")
+        with self.assertRaises(self.mod.MissingCredentials) as cm:
+            TikTokClient.from_env()
+        self.assertIn("TIKTOK_SANDBOX_ACCESS_TOKEN", str(cm.exception))
+        self.assertNotIn("SECRET-1", str(cm.exception))
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,515 @@
+{
+ "code": 0,
+ "message": "Success",
+ "request_id": "FIXTURE",
+ "data": {
+  "creators": [
+   {
+    "creator_open_id": "FAKEOPENID019AAAA",
+    "username": "demo_creator_19",
+    "nickname": "Phuong Spa",
+    "avatar": {
+     "url": "https://example.invalid/avatar/19.jpg"
+    },
+    "follower_count": 240905,
+    "gmv": {
+     "amount": "394000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "275800000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "118200000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "100-1K",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 20581,
+    "avg_ec_live_uv": 339,
+    "category_ids": [
+     "824328"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 6119
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID020AAAA",
+    "username": "demo_creator_20",
+    "nickname": "Bao Review",
+    "avatar": {
+     "url": "https://example.invalid/avatar/20.jpg"
+    },
+    "follower_count": 15674,
+    "gmv": {
+     "amount": "243000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "170100000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "72900000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "100-1K",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 64365,
+    "avg_ec_live_uv": 2413,
+    "category_ids": [
+     "824328"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 6576
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID021AAAA",
+    "username": "demo_creator_21",
+    "nickname": "Nhi Cosmetic",
+    "avatar": {
+     "url": "https://example.invalid/avatar/21.jpg"
+    },
+    "follower_count": 32004,
+    "gmv": {
+     "amount": "154000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "107800000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "46200000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "1K-10K",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 70869,
+    "avg_ec_live_uv": 1512,
+    "category_ids": [
+     "600001"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 6014
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID022AAAA",
+    "username": "demo_creator_22",
+    "nickname": "Long Fitness",
+    "avatar": {
+     "url": "https://example.invalid/avatar/22.jpg"
+    },
+    "follower_count": 240879,
+    "gmv": {
+     "amount": "532000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "372400000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "159600000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "10K+",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 86647,
+    "avg_ec_live_uv": 2769,
+    "category_ids": [
+     "601450"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 7370
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID023AAAA",
+    "username": "demo_creator_23",
+    "nickname": "Chi Decor",
+    "avatar": {
+     "url": "https://example.invalid/avatar/23.jpg"
+    },
+    "follower_count": 510798,
+    "gmv": {
+     "amount": "900000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "630000000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "270000000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "10K+",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 74104,
+    "avg_ec_live_uv": 1607,
+    "category_ids": [
+     "605196"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 7134
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID024AAAA",
+    "username": "demo_creator_24",
+    "nickname": "Dat Phone",
+    "avatar": {
+     "url": "https://example.invalid/avatar/24.jpg"
+    },
+    "follower_count": 58106,
+    "gmv": {
+     "amount": "498000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "348600000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "149400000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "10K+",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 53286,
+    "avg_ec_live_uv": 254,
+    "category_ids": [
+     "824328"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 5775
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID025AAAA",
+    "username": "demo_creator_25",
+    "nickname": "Hien Baby",
+    "avatar": {
+     "url": "https://example.invalid/avatar/25.jpg"
+    },
+    "follower_count": 15451,
+    "gmv": {
+     "amount": "171000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "119699999.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "51300000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "100-1K",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 45371,
+    "avg_ec_live_uv": 2460,
+    "category_ids": [
+     "601450"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 5919
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID026AAAA",
+    "username": "demo_creator_26",
+    "nickname": "Tam Kitchen",
+    "avatar": {
+     "url": "https://example.invalid/avatar/26.jpg"
+    },
+    "follower_count": 8580,
+    "gmv": {
+     "amount": "159000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "111300000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "47700000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "10K+",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 14099,
+    "avg_ec_live_uv": 1489,
+    "category_ids": [
+     "601450"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 5788
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID027AAAA",
+    "username": "demo_creator_27",
+    "nickname": "Uyen Glow",
+    "avatar": {
+     "url": "https://example.invalid/avatar/27.jpg"
+    },
+    "follower_count": 510212,
+    "gmv": {
+     "amount": "633000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "443100000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "189900000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "1K-10K",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 20270,
+    "avg_ec_live_uv": 2598,
+    "category_ids": [
+     "600001"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 6922
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID028AAAA",
+    "username": "demo_creator_28",
+    "nickname": "Son Camera",
+    "avatar": {
+     "url": "https://example.invalid/avatar/28.jpg"
+    },
+    "follower_count": 120372,
+    "gmv": {
+     "amount": "490000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "343000000.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "147000000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "100-1K",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 15919,
+    "avg_ec_live_uv": 1999,
+    "category_ids": [
+     "605196"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 7467
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID029AAAA",
+    "username": "demo_creator_29",
+    "nickname": "Kim Outfit",
+    "avatar": {
+     "url": "https://example.invalid/avatar/29.jpg"
+    },
+    "follower_count": 58319,
+    "gmv": {
+     "amount": "92000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "64399999.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "27600000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "100-1K",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 14193,
+    "avg_ec_live_uv": 1403,
+    "category_ids": [
+     "600001"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 7460
+     }
+    },
+    "selection_region": "VN"
+   },
+   {
+    "creator_open_id": "FAKEOPENID030AAAA",
+    "username": "demo_creator_30",
+    "nickname": "Nam Deal",
+    "avatar": {
+     "url": "https://example.invalid/avatar/30.jpg"
+    },
+    "follower_count": 510708,
+    "gmv": {
+     "amount": "170000000.00",
+     "currency": "VND"
+    },
+    "video_gmv": {
+     "amount": "118999999.00",
+     "currency": "VND"
+    },
+    "live_gmv": {
+     "amount": "51000000.00",
+     "currency": "VND"
+    },
+    "units_sold_range": {
+     "formatted_range": "10K+",
+     "minimum_amount": 100,
+     "maximum_amount": 1000
+    },
+    "avg_ec_video_view_count": 3827,
+    "avg_ec_live_uv": 840,
+    "category_ids": [
+     "600001"
+    ],
+    "top_follower_demographics": {
+     "age_ranges": [
+      "AGE_RANGE_18_24",
+      "AGE_RANGE_25_34"
+     ],
+     "major_gender": {
+      "gender": "FEMALE",
+      "percentage": 6100
+     }
+    },
+    "selection_region": "VN"
+   }
+  ],
+  "next_page_token": "",
+  "search_key": "SK1"
+ }
+}

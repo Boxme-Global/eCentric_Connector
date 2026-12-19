@@ -1,0 +1,73 @@
+{
+ "code": 0,
+ "message": "Success",
+ "request_id": "FIXTURE",
+ "data": {
+  "creator": {
+   "username": "demo_creator_01",
+   "nickname": "Lan Beauty",
+   "avatar": {
+    "url": "https://example.invalid/avatar/1.jpg"
+   },
+   "follower_count": 32970,
+   "gmv": {
+    "amount": "159000000.00",
+    "currency": "VND"
+   },
+   "video_gmv": {
+    "amount": "111300000.00",
+    "currency": "VND"
+   },
+   "live_gmv": {
+    "amount": "47700000.00",
+    "currency": "VND"
+   },
+   "units_sold_range": {
+    "formatted_range": "1K-10K",
+    "minimum_amount": 100,
+    "maximum_amount": 1000
+   },
+   "avg_ec_video_view_count": 86119,
+   "avg_ec_live_uv": 197,
+   "category_ids": [
+    "601450"
+   ],
+   "selection_region": "VN",
+   "bio_description": "Review my pham that",
+   "units_sold": 4210,
+   "promoted_product_num": 87,
+   "brand_collaboration_count": 23,
+   "avg_commission_rate": 1250,
+   "follower_gender": [
+    {
+     "key": "Female",
+     "value": "0.8120"
+    },
+    {
+     "key": "Male",
+     "value": "0.1880"
+    }
+   ],
+   "follower_age": [
+    {
+     "key": "18-24",
+     "value": "0.4100"
+    },
+    {
+     "key": "25-34",
+     "value": "0.3900"
+    },
+    {
+     "key": "35-44",
+     "value": "0.1200"
+    }
+   ],
+   "gmv_range": {
+    "formatted_range": "",
+    "currency": "VND"
+   },
+   "rating": "4.6",
+   "pps": "4.2"
+  }
+ }
+}

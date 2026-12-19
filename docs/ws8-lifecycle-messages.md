@@ -89,20 +89,21 @@ Connector (app):
    against the template-management docs before build).
 5. `hooks.py`: crons above; version bump.
 
-CRM (three tabs in `/ops/koc-settings`, still one tab layer; prototype reviewed separately):
+CRM (two tabs in `/ops/koc-settings`, still one tab layer; prototype reviewed separately):
 1. **Kênh** (`?tab=channels`): list of `KOC Channel Config` rows (Zalo personal, Zalo ZNS, TikTok IM, Email/portal;
    add from a catalog: Zalo OA, Messenger, TikTok for Business), status (ready / mock / error / off), summary,
    on/off switch. Row → side panel: details (nicks for Zalo personal; token state, quota, last error for ZNS),
    buttons Kiểm tra, Đồng bộ mẫu (ZNS), Bỏ kênh. Tokens stay in site config, never on the page.
-2. **Mẫu tin** (`?tab=templates`): one library for every channel, filter by channel and status. Row → side panel
-   to view and edit. Text templates (Zalo personal, TikTok IM…) are usable at once. ZNS templates follow
-   Nháp → Gửi Zalo duyệt → Chờ duyệt → Đã duyệt / Bị từ chối (reason shown); an approved ZNS template keeps its
-   content and only its parameter mapping can change; to change content, copy it into a new draft.
-   Storage: new DocType `KOC Message Template` (channel, title, body, status, zalo_template_id, params_json
-   {zalo_param: placeholder}, reject_reason); existing `KOC ZNS Template` (empty on live) is folded into it.
-3. **Tin theo bước** (`?tab=steps`): per event a Zalo personal template, a ZNS template (approved only) and an
-   on/off switch, plus Gửi thử. Stored in `KOC Settings.lifecycle_messages_json` as
-   `{event: {enabled, personal_template, zns_template}}`.
+2. **Tin nhắn** (`?tab=messages`): one list of messages (journey "Hành trình đăng ký", "Mời tham gia"…), merging
+   the old Templates and Steps tabs. Row → side panel. A journey has a "Bước" dropdown at the top of the panel;
+   each step has an on/off switch, ≥3 text templates per text channel (dropdown Mẫu 1..n, add / delete, placeholder
+   chips, preview; rotated to avoid identical sends) and one ZNS template (dropdown of all ZNS templates with status;
+   only an approved one is sent). ZNS template lifecycle Nháp → Gửi Zalo duyệt → Chờ duyệt → Đã duyệt / Bị từ chối
+   (reason shown); approved = content locked, only the parameter mapping changes, copy to a new draft to edit content.
+   Storage: `KOC Message Template` (channel, body, status, zalo_template_id, params_json, reject_reason; folds in the
+   empty `KOC ZNS Template`) + `KOC Settings.lifecycle_messages_json`
+   `{message: {step: {enabled, texts{channel:[template ids]}, zns_template}}}`.
+3. Gửi thử only to the owner's test KOCs.
 4. Member detail shows the last lifecycle message and its status.
 
 Submitting a ZNS template to Zalo uses the template-management permission ("create template" API); endpoint and

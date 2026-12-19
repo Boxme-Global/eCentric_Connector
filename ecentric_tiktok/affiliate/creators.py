@@ -319,7 +319,10 @@ def fetch_detail(client, open_id):
 
 def _client():
     from ecentric_tiktok.tiktok.client import TikTokClient
-    return TikTokClient.from_env()
+    try:
+        return TikTokClient.from_env()
+    except KeyError:
+        frappe.throw(frappe._("The TikTok app is not connected on this site yet. Ask an admin to add its keys."))
 
 
 def _raise_friendly(exc):

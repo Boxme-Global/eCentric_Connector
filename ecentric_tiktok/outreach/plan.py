@@ -21,6 +21,7 @@ LABEL_TO_CHANNEL = {v: k for k, v in JOB_CHANNEL_LABEL.items()}
 SEND_MODES = ("ordered", "all")
 MIN_ZALO_TEMPLATES = 3
 MAX_TEXT = 2000
+MAX_FRIEND_REQUEST = 150  # Zalo friend-request greeting limit (same cap as the Deplao bridge)
 PREVIEW_COUNT = 3
 PLACEHOLDERS = ("ten_koc", "san_pham", "hoa_hong", "link_deal")
 ONLINE = "Online"
@@ -78,6 +79,11 @@ def validate_channels(channels, zns_templates=None):
                 if code == ZALO_PERSONAL and len({_norm(t) for t in templates}) < MIN_ZALO_TEMPLATES:
                     raise WavePlanError(f"Zalo personal needs at least {MIN_ZALO_TEMPLATES} different templates (anti-spam)")
             row["templates"] = templates
+            if code == ZALO_PERSONAL:
+                greet = (ch.get("friend_request") or "").strip()
+                if len(greet) > MAX_FRIEND_REQUEST:
+                    raise WavePlanError(f"friend request greeting longer than {MAX_FRIEND_REQUEST} characters")
+                row["friend_request"] = greet
         out.append(row)
     if not any(r["enabled"] for r in out):
         raise WavePlanError("enable at least one channel")
@@ -200,6 +206,8 @@ def plan_wave(campaign, recipients, send_mode, channels, zns_templates=None, tik
                     tpl = pick_template(conf["templates"], seed, key) if c == ZALO_PERSONAL else conf["templates"][0]
                     row["messages"][c] = {"text": render(tpl, text_values),
                                           "template_index": conf["templates"].index(tpl)}
+                    if conf.get("friend_request"):
+                        row["messages"][c]["friend_request"] = render(conf["friend_request"], text_values)[:MAX_FRIEND_REQUEST]
                 by_channel[c] += 1
             send.append(row)
         elif row["group"] == "consider":
@@ -247,7 +255,7 @@ def _brief(r):
             "sender": r["zalo_personal"]["sender"], "reason": r.get("reason", "")}
 
 
-def job_rows(plan, wave):
+def job_rows(plan, wave, members=None, requested_by=None):
     """KOC Message Job inserts for the send group: one job per (wave, KOC, channel), keyed for idempotency.
     Only Zalo personal jobs are Queued (the Deplao bridge leases Queued jobs); other channels start as
     "Waiting Channel", which the bridge never leases (decision #21), until their own dispatcher sends them."""
@@ -265,5 +273,7 @@ def job_rows(plan, wave):
                 "sender": r["zalo_personal"]["sender"] if c == ZALO_PERSONAL else None,
                 "rendered_text": msg.get("text") or json.dumps(msg.get("params") or {}, ensure_ascii=False),
                 "zns_template_id": msg.get("zns_template_id"),
+                "friend_request_text": msg.get("friend_request") or None, "step": "first",
+                "campaign_member": (members or {}).get(r["creator_key"]), "requested_by": requested_by,
             })
     return out

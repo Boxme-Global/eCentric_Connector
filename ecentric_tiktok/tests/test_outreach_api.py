@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import types
@@ -112,7 +113,8 @@ SCHEMA = {"KOC Broadcast Campaign": ("send_mode", "channels_json", "request_id",
           "KOC Campaign Member": ("last_message_status",),
           "KOC Creator": ("tiktok_open_id",)}
 TPL = ["Chào {ten_koc} A", "Chào {ten_koc} B", "Chào {ten_koc} C"]
-CHANNELS = [{"channel": "zalo_personal", "templates": TPL}, {"channel": "tiktok_im", "templates": ["TT {ten_koc}"]}]
+TT = ["TT {ten_koc}", "TT2 {ten_koc}", "TT3 {ten_koc}"]
+CHANNELS = [{"channel": "zalo_personal", "templates": TPL}, {"channel": "tiktok_im", "templates": TT}]
 
 
 def tables():
@@ -123,7 +125,9 @@ def tables():
             {"name": "C2", "nickname": "Binh", "handle": "binh", "is_system_blacklisted": 0, "zalo_oa_uid": "",
              "tiktok_im_uid": "", "tiktok_open_id": ""},
         ],
-        "KOC Creator Contact": [{"parent": "C2", "parenttype": "KOC Creator", "channel": "Phone", "value": "0909"}],
+        "KOC Creator Contact": [{"parent": "C2", "parenttype": "KOC Creator", "channel": "Phone", "value": "0909123456"},
+                                {"parent": "C2", "parenttype": "KOC Creator", "channel": "Zalo", "value": "binh.zalo"}],
+        "KOC Campaign": [{"name": "KCP-1", "campaign_name": "Tết 2027", "notification_policy_json": '{"step_channels": {}}'}],
         "KOC Zalo Relationship": [{"creator": "C2", "sender": "Z1", "is_friend": 1}],
         "KOC Sender Account": [{"name": "Z1", "health": "Online", "is_active": 1, "label": "Zalo Ops 1"}],
         "KOC Message Job": [],
@@ -159,7 +163,7 @@ class ApiTests(unittest.TestCase):
         got = {r["creator_key"]: r["channel_planned"] for r in p["recipients"]}
         self.assertEqual(got, {"C1": ["tiktok_im"], "C2": ["zalo_personal"]})
         self.assertTrue(p["recipients"][1]["has_phone"])
-        self.assertNotIn("0909", repr(p))
+        self.assertNotIn("0909123456", repr(p))
         self.assertNotIn("seed", p)
 
     def test_start_creates_wave_and_jobs_once(self):
@@ -183,7 +187,7 @@ class ApiTests(unittest.TestCase):
 
     def test_start_refused_when_channel_option_missing(self):
         self.f.options = {("KOC Message Job", "channel"): "Zalo\nTikTok"}
-        ch = [{"channel": "zalo_oa", "templates": ["OA {ten_koc}"]}]
+        ch = [{"channel": "zalo_oa", "templates": ["OA {ten_koc}", "OA2 {ten_koc}", "OA3 {ten_koc}"]}]
         self.f.tables["KOC Creator"][0]["zalo_oa_uid"] = "oa-1"
         p = api.wave_preview("KCP-1", {"creators": ["C1"]}, "ordered", ch)
         with self.assertRaises(FakeFrappe.ValidationError) as cm:
@@ -222,7 +226,7 @@ class ApiTests(unittest.TestCase):
 class WaveFlowTests(unittest.TestCase):
     """Step-by-step wave flow: AI plan / stages as audience, goal, follow-ups and pacing (old modal parity)."""
     ZCH = [{"channel": "zalo_personal", "templates": TPL, "friend_request": "Hi {ten_koc}, eCentric here"},
-           {"channel": "tiktok_im", "templates": ["TT {ten_koc}"]}]
+           {"channel": "tiktok_im", "templates": TT}]
     SCHED = {"followup_1_text": "Nhắc {ten_koc}", "followup_1_after_days": 3, "send_rate_per_hour": 20,
              "window_start": "08:00", "window_end": "21:00"}
 
@@ -347,6 +351,65 @@ class WaveFlowTests(unittest.TestCase):
 
     def test_old_waves_with_bare_channel_list_still_read(self):
         self.assertEqual(api._wave_meta('[{"channel": "zalo_personal"}]'), {"channels": [{"channel": "zalo_personal"}]})
+
+
+class ContentTests(unittest.TestCase):
+    """Five-step wizard contract: >= 3 templates per text channel, personal fields, auto follow-up switch."""
+    BASE = "Chào {ho_ten} ({nick_tiktok}), SĐT {sdt}, Zalo {nick_zalo}: {ten_chien_dich} giá {gia}"
+    ZCH = [{"channel": "zalo_personal", "templates": [BASE + " A", BASE + " B", BASE + " C"]}]
+
+    def setUp(self):
+        self.f = FakeFrappe(tables(), SCHEMA)
+        api.frappe = self.f
+
+    def test_private_fields_masked_in_preview_real_in_job(self):
+        p = api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", self.ZCH, values={"gia": "199k"})
+        text = repr(p)
+        self.assertNotIn("0909123456", text)
+        self.assertNotIn("binh.zalo", text)
+        self.assertNotIn("_private", p)
+        api.wave_start("KCP-1", {"creators": ["C2"]}, p["plan_key"], "r-c", channels=self.ZCH, values={"gia": "199k"})
+        job = self.f.tables["KOC Message Job"][0]["rendered_text"]
+        self.assertEqual(job[:-2], "Chào Binh (@binh), SĐT 0909123456, Zalo binh.zalo: Tết 2027 giá 199k")
+        prev = p["rendered_preview"]["zalo_personal"][0]["text"]
+        self.assertEqual(prev[:-2], "Chào Binh (@binh), SĐT 09xx…456, Zalo bixx…alo: Tết 2027 giá 199k")
+
+    def test_every_text_channel_needs_three_templates(self):
+        for code in ("zalo_oa", "tiktok_im"):
+            with self.assertRaises(FakeFrappe.ValidationError):
+                api.wave_preview("KCP-1", {"creators": ["C1"]}, "ordered", [{"channel": code, "templates": ["a", "b"]}])
+
+    def test_invite_needs_three_messages_and_rotates(self):
+        inv = {"enabled": True, "product_ids": ["1"], "commission_pct": 10, "messages": ["m1", "m2"]}
+        with self.assertRaises(FakeFrappe.ValidationError):
+            api.wave_preview("KCP-1", {"creators": ["C1"]}, "ordered", CHANNELS, tiktok_invite=inv)
+        cfg = {"messages": ["m1", "m2", "m3"]}
+        self.assertIn(api._invite_message(cfg, "KBC-1"), cfg["messages"])
+        self.assertEqual(api._invite_message(cfg, "KBC-1"), api._invite_message(cfg, "KBC-1"))
+
+    def test_campaign_automation_saved_and_inherited(self):
+        self.assertTrue(api.campaign_automation("KCP-1")["reply"]["on"])        # default when never saved
+        saved = api.campaign_automation("KCP-1", {"reply": {"on": True, "after_days": 4, "max": 1},
+                                                  "post": {"on": True}})
+        self.assertEqual(saved["reply"]["after_days"], 4)
+        policy = json.loads(self.f.tables["KOC Campaign"][0]["notification_policy_json"])
+        self.assertIn("step_channels", policy)                                   # other policy keys kept
+        p = api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", CHANNELS)
+        api.wave_start("KCP-1", {"creators": ["C2"]}, p["plan_key"], "r-a", channels=CHANNELS)
+        wave = self.f.tables["KOC Broadcast Campaign"][0]
+        self.assertEqual(wave["followup_1_after_days"], 4)
+        self.assertNotIn("followup_2_text", wave)
+        self.assertEqual(api._wave_meta(wave["channels_json"])["automation"]["post"]["on"], True)
+        with self.assertRaises(FakeFrappe.ValidationError):
+            api.campaign_automation("KCP-1", {"reply": {"after_days": 0}})
+
+    def test_ui_follow_up_wins_over_automation(self):
+        p = api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", CHANNELS)
+        api.wave_start("KCP-1", {"creators": ["C2"]}, p["plan_key"], "r-b", channels=CHANNELS,
+                       schedule={"followup_1_text": "Mine", "followup_1_after_days": 2},
+                       automation={"reply": {"on": True, "after_days": 3, "max": 2}})
+        wave = self.f.tables["KOC Broadcast Campaign"][0]
+        self.assertEqual((wave["followup_1_text"], wave["followup_1_after_days"]), ("Mine", 2))
 
 
 if __name__ == "__main__":

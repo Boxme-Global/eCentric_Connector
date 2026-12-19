@@ -66,7 +66,7 @@ Rules enforced: Zalo personal needs ≥ 3 different templates (rotated per KOC);
 ### Next rounds
 Dispatcher for `Waiting Channel` jobs (Zalo OA, ZNS, TikTok IM via WS3 adapter), real ZNS adapter (OA token, template sync into `KOC ZNS Template`), reply/accept sync into jobs, sandbox test only with the owner's own accounts.
 
-## Dispatcher for Zalo OA / ZNS / TikTok IM (0.3.3)
+## Dispatcher for Zalo OA / ZNS / TikTok IM (0.3.4)
 
 `ecentric_tiktok.outreach.dispatch.dispatch_waiting` runs every 5 minutes. It takes due `Waiting Channel` jobs
 of `Sending` waves inside the wave's send hours, claims each with a conditional update (at-most-once) and sends

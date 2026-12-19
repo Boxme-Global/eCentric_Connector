@@ -1,0 +1,20 @@
+{
+ "code": 0,
+ "message": "Success",
+ "request_id": "FIXTURE",
+ "data": {
+  "advanced_filters": {
+   "creator_level": [
+    "Lv. 0",
+    "Lv. 1",
+    "Lv. 2",
+    "Lv. 3"
+   ],
+   "language": [
+    "Vietnamese",
+    "English"
+   ],
+   "category_pro": []
+  }
+ }
+}

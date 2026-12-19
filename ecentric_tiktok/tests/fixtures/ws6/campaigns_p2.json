@@ -1,0 +1,19 @@
+{
+ "code": 0,
+ "message": "Success",
+ "request_id": "20261219FIXTURE",
+ "data": {
+  "campaigns": [
+   {
+    "id": "7360590375814268717",
+    "name": "Black Friday 2026",
+    "status": "CLOSED",
+    "campaign_start_time": 1765000000,
+    "campaign_end_time": 1767600000,
+    "registration_start_time": 1765000000,
+    "registration_end_time": 1766000000
+   }
+  ],
+  "total_count": 3
+ }
+}

@@ -1,6 +1,6 @@
 # WS6 — TAP partner API: diagnosis, concept, spec
 
-Status: diagnosis done, spec waiting for owner approval. Market: VN only.
+Status: `ecentric_tiktok/affiliate/tap.py` built and tested on OAS-shaped fixtures (2026-12-19); not yet called live (the TAP token is still held by the store-operations system). Market: VN only.
 
 ## 1. Diagnosis — why `campaigns` and `category_assets` say "no permission to test"
 

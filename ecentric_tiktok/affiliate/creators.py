@@ -320,9 +320,20 @@ def fetch_detail(client, open_id):
 def _client():
     from ecentric_tiktok.tiktok.client import TikTokClient
     try:
-        return TikTokClient.from_env()
+        # Web requests fail fast on a 429: the client's default retries wait up to 2 minutes and hold a worker.
+        return TikTokClient.from_env(max_429_retries=0, timeout=15)
     except KeyError:
         frappe.throw(frappe._("The TikTok app is not connected on this site yet. Ask an admin to add its keys."))
+
+
+BUSY_KEY = "ws1:tts_busy"
+BUSY_SECONDS = 60
+
+
+def _assert_not_busy():
+    """After a 429, refuse new searches for a minute instead of spending more of the quota shared with Omisell."""
+    if frappe.cache().get_value(BUSY_KEY):
+        frappe.throw(frappe._("TikTok is busy right now. Please try again in a minute."))
 
 
 def _raise_friendly(exc):
@@ -330,6 +341,7 @@ def _raise_friendly(exc):
     if isinstance(exc, CriteriaError):
         frappe.throw(frappe._(str(exc)))
     if isinstance(exc, TikTokApiError) and exc.code in (RATE_LIMIT_CODE, 429):
+        frappe.cache().set_value(BUSY_KEY, 1, expires_in_sec=BUSY_SECONDS)
         frappe.throw(frappe._("TikTok is busy right now. Please try again in a minute."))
     if isinstance(exc, TikTokApiError):
         frappe.log_error(title="WS1 creator search", message=str(exc))
@@ -411,6 +423,7 @@ def api_search(criteria=None, page_token=None, search_key=None):
     most 3 API calls; pass page_token + search_key to load more. Blacklisted creators are removed."""
     from ecentric_tiktok.audiences.api import _assert_internal_ops_user
     user = _assert_internal_ops_user()
+    _assert_not_busy()
     try:
         client = _client()
         crit = _parse(criteria, {})

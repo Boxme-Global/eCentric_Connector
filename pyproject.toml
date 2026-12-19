@@ -4,7 +4,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "ecentric_tiktok"
-version = "0.2.0"
+version = "0.3.1"
 description = "Thin TikTok Shop multi-app connector, Cost Guard, Excel I/O, and Desk shells for eCentric KOC on Frappe 16."
 requires-python = ">=3.11"
 dependencies = ["openpyxl>=3.1"]
@@ -13,4 +13,4 @@ dependencies = ["openpyxl>=3.1"]
 name = "ecentric_tiktok"
 
 [tool.bench.frappe-dependencies]
-frappe = ">=16.0.0-dev,<17.0.0-dev"
+frappe = ">=16.0.0-dev,<17.0.0"

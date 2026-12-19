@@ -84,6 +84,15 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, 36009002)
         self.assertEqual(len(t.calls), 3)
 
+    def test_search_uses_slower_heavy_limiter(self):
+        slept = []
+        c, t, _ = make_client([ok(), ok(), ok()], heavy_limiter=RateLimiter(min_interval=5, sleep=slept.append, clock=lambda: 100.0))
+        c.request("POST", "/affiliate_seller/202508/marketplace_creators/search", None, {})
+        c.request("POST", "/affiliate_seller/202508/marketplace_creators/search", None, {})
+        self.assertEqual(slept, [5.0])
+        c.request("GET", "/authorization/202309/shops")
+        self.assertEqual(slept, [5.0])
+
     def test_cool_down_delays_next_call(self):
         slept = []
         now = [100.0]

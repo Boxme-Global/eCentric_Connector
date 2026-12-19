@@ -167,6 +167,7 @@ class AdapterTests(unittest.TestCase):
         c, _ = client([fx("rate_limited.json", 429)], allow_write=True)
         res = send_tiktok_affiliate_message(CREATOR_IM, "SHIPPED", self.BODY, mock_mode=0, client=c)
         self.assertEqual((res["status"], res["error_code"]), ("Failed Retryable", "RATE_LIMITED"))
+        self.assertTrue(res["error_message"])  # TikTok's text is kept for diagnosis
 
     def test_bad_token_pauses_outbox(self):
         c, _ = client([fx("im_token_invalid_synthetic.json", 401)], allow_write=True)

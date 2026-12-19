@@ -65,7 +65,8 @@ def send_tiktok_affiliate_message(tiktok_im_uid, event_type, message_body, mock_
         return _result("Failed Permanent", tiktok_im_uid, False, error_code="CLIENT_NOT_CONFIGURED")
     except Exception as exc:  # noqa: BLE001 - every failure must become a non-Sent status
         status, code = classify_error(exc)
-        return _result(status, tiktok_im_uid, False, error_code=code)
+        # Keep TikTok's own text (and request id) so a failed job can be diagnosed without another send.
+        return _result(status, tiktok_im_uid, False, error_code=code, error_message=str(exc)[:500])
     if not sent.get("message_id"):
         return _result("Failed Retryable", tiktok_im_uid, False, error_code="NO_MESSAGE_ID")
     return _result("Sent", tiktok_im_uid, False, conversation_id=conv["conversation_id"],

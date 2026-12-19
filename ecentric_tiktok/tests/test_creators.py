@@ -264,5 +264,15 @@ class UpsertTests(unittest.TestCase):
         self.assertEqual(doc["tiktok_open_id"], "FAKEOPENID001AAAA")
 
 
+class ClientConfigTests(unittest.TestCase):
+    def test_missing_app_keys_gives_friendly_error(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(Exception) as ctx:
+                cr._client()
+        self.assertNotIsInstance(ctx.exception, KeyError)
+        self.assertIn("not connected", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

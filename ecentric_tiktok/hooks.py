@@ -28,7 +28,9 @@ permission_query_conditions = {
 scheduler_events = {
     "cron": {
         # WS4: TikTok sample applications + affiliate orders (read-only, idempotent)
-        "*/30 * * * *": ["ecentric_tiktok.affiliate.sync.poll"],
+        "*/30 * * * *": ["ecentric_tiktok.affiliate.sync.poll",
+                         # Brand Omisell connections: shops + product counts (read-only)
+                         "ecentric_tiktok.omisell.api.sync_all"],
         # WS2: outreach jobs on Zalo OA / ZNS / TikTok IM (mock mode = Skipped, never a fake Sent)
         "*/5 * * * *": ["ecentric_tiktok.messaging.lifecycle.emit_lifecycle_events",
                         "ecentric_tiktok.outreach.dispatch.dispatch_waiting"],

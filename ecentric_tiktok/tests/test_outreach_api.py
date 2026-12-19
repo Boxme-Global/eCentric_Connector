@@ -300,6 +300,18 @@ class WaveFlowTests(unittest.TestCase):
         self.assertEqual(r["goal"]["done"], 1)
         self.assertEqual(r["goal"]["pct"], 50.0)
 
+    def test_report_by_wave_checks_the_wave_campaign(self):
+        _, res = self.start({"creators": ["C1"]})
+        seen = []
+        orig = self.f.has_permission
+        def deny_campaign(doctype, ptype="read", doc=None, **kw):
+            seen.append((doctype, doc))
+            return False if doctype == "KOC Campaign" else orig(doctype, ptype, doc, **kw)
+        self.f.has_permission = deny_campaign
+        with self.assertRaises(Exception):
+            api.wave_report(wave=res["wave"])
+        self.assertIn(("KOC Campaign", "KCP-1"), seen)
+
     def test_sources_merge_and_dedupe(self):
         p = api.wave_preview("KCP-1", {"lists": ["SEG-AI-1", "LIST-B"], "stages": ["Contacted"], "creators": ["C2"]},
                              "ordered", self.ZCH)

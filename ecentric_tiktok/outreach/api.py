@@ -607,9 +607,14 @@ def _start_invite(plan, wave):
 
 @_whitelist
 def wave_report(campaign=None, wave=None):
-    _require_ops(campaign)
     if not (campaign or wave):
         frappe.throw(_("campaign or wave is required"))
+    if wave and not campaign:
+        # Check read access on the wave's own campaign, not only the role.
+        campaign = frappe.db.get_value(WAVE, wave, "campaign")
+        if not campaign:
+            frappe.throw(_("Wave not found."))
+    _require_ops(campaign)
     jfilters = {"broadcast": wave} if wave else {"campaign": campaign}
     jobs = frappe.get_list(JOB, filters=jfilters, fields=["creator", "status", "sent_at", "replied_at"] +
                            (["channel"] if _has(JOB, "channel") else []), limit_page_length=0)

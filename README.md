@@ -1,26 +1,62 @@
-# ecentric_tiktok
+# eCentric Connector (`ecentric_tiktok`)
 
-Thin Connector Custom App cho nền tảng **eCentric KOC & Affiliate** trên **Frappe 16** (`https://ecentric-partners.s.frappe.cloud`):
-- Kết nối đa `TikTok App` (`HMAC-SHA256`, `probe_app_scopes()`, `Graceful Scope Fallback`).
-- Làm mới token an toàn qua khóa Redis phân tán (`SET NX`).
-- Fast Webhook receiver (`< 500ms`) đẩy ngay vào `frappe.enqueue(..., queue="short")`.
-- Khử trùng đơn hàng 4 nguồn (`TSP_SELLER > TAP > MCN > CREATOR`) theo `KORD-{tiktok_order_id}-{tiktok_sku_id}`.
-- Xác thực link video TikTok qua oEmbed + khớp `@handle` (`tiktok/video_verify.py`).
-- Tổng hợp doanh số theo 63 tỉnh thành Việt Nam (`koc_ops/region_aggregator.py`, lịch `0 8,14,20 * * *`).
-- Bộ bảo vệ chi phí Brand (`assert_no_brand_cost_leak()`), ký token chốt Deal (`deal_token.py`), đọc/xuất Excel (`excel_io.py`) và 5 Desk Page thin shells.
+App Frappe nối **hệ thống quản lý KOC & Affiliate của eCentric** với **TikTok Shop** và các kênh nhắn tin (Zalo, ZNS).
+Nó là "phần máy" chạy phía sau: gọi API, đồng bộ dữ liệu, gửi tin theo đợt. Giao diện và dữ liệu nghiệp vụ
+(DocType, trang Ops) nằm ở repo CRM riêng.
 
-Tài liệu bàn giao cho tech: [`docs/HANDOVER.md`](docs/HANDOVER.md).
+```mermaid
+flowchart LR
+    Ops["Nhân viên Ops / BD"] --> CRM["Trang Ops & DocType KOC<br/>(repo CRM)"]
+    CRM --> APP["eCentric Connector<br/>(repo này)"]
+    APP <--> TT["TikTok Shop API"]
+    APP --> ZL["Zalo OA / ZNS"]
+    OMS["Hệ thống vận hành gian hàng<br/>(giữ token, nhận webhook)"] -- "chuyển tiếp webhook" --> APP
+    APP --> AI["Nhà cung cấp AI<br/>(có hạn mức chi)"]
+```
 
-## Cài đặt lên Frappe Cloud Private Bench
-1. Frappe Cloud Dashboard → chọn **Bench** → **Apps** → **Add App** → **Add from GitHub**.
-2. Chọn repository `Boxme-Global/eCentric_Connector`, nhánh **`main`** → **Deploy**.
-3. Sau khi bench build xong, vào **Site (`ecentric-partners.s.frappe.cloud`)** → **Apps** → **Install App** → chọn `ecentric_tiktok`.
+## App làm được gì
 
-## Phát hành bản mới (bắt buộc trước mỗi lần build trên Frappe Cloud)
-Frappe Cloud chỉ đề xuất cập nhật app khi version tăng và có tag tương ứng.
-1. Trong PR, tăng version ở **cả hai** chỗ: `ecentric_tiktok/__init__.py` (`__version__`) và `pyproject.toml` (`version`). CI chặn nếu hai số lệch nhau.
-2. Merge PR vào `main`. Workflow `release` tự tạo tag `v<version>` và GitHub Release (bỏ qua nếu tag đã có).
-3. Trên Frappe Cloud: Bench → Apps → nút làm mới (Fetch latest updates) → Deploy → cập nhật site.
-4. Kiểm tra: `/api/method/frappe.utils.change_log.get_versions` trả đúng version mới.
+| Việc | Nói đơn giản |
+| --- | --- |
+| **Tìm KOC** | Tìm creator trên chợ creator của TikTok Shop, lọc, lưu danh sách ngắn vào CRM |
+| **Phân nhóm KOC** | Tạo nhóm KOC theo điều kiện (lọc động) hoặc danh sách cố định, chấm điểm độ phù hợp |
+| **AI gợi ý KOC** | Nhập brief chiến dịch → AI đề xuất các nhóm KOC, số lượng và dự báo doanh số |
+| **Gửi lời mời theo đợt** | Một đợt gửi nhiều kênh: Zalo cá nhân, Zalo OA, ZNS, tin nhắn TikTok, kèm lời mời hợp tác TikTok |
+| **Đồng bộ mẫu & đơn** | 30 phút/lần kéo yêu cầu gửi mẫu và đơn affiliate từ TikTok về CRM |
+| **Nhận webhook** | Nhận sự kiện TikTok (đổi trạng thái mẫu, tin nhắn mới, huỷ uỷ quyền) và cập nhật ngay |
+| **Báo cáo** | Phễu kết quả từng đợt gửi, doanh số theo tỉnh, chỉ số video |
+| **Bảo vệ dữ liệu** | Không lộ chi phí nội bộ / thông tin cá nhân KOC cho Brand; không gửi định danh KOC cho AI |
 
-Khai báo `[tool.bench.frappe-dependencies]` phải dùng cận trên ổn định (`<17.0.0`), không dùng `<17.0.0-dev`, nếu không Frappe Cloud từ chối đổi nhánh.
+## Nguyên tắc an toàn
+
+- **Chế độ thử (`mock_mode = 1`) là mặc định**: không gửi gì ra TikTok/Zalo, không ghi giả "Đã gửi".
+- **Mặc định chỉ đọc**: client TikTok chặn mọi lệnh ghi nếu không bật rõ ràng.
+- **Không bao giờ làm mới token**: token do hệ thống vận hành gian hàng quản lý; app chỉ dùng.
+- **Không vượt hạn mức API**: giãn cách giữa các lần gọi, tự nghỉ khi TikTok báo quá tải.
+- **Không lưu khoá bí mật trong code**: mọi khoá nằm trong Site Config.
+
+## Cài đặt nhanh (Frappe Cloud)
+
+1. Bench → **Apps** → **Add App** → **Add from GitHub** → chọn repo này, nhánh `main` → **Deploy**.
+2. Site → **Apps** → **Install App** → `ecentric_tiktok`.
+3. Điền khoá vào **Site Config** (xem [tài liệu kỹ thuật §8](docs/ARCHITECTURE.md#8-cấu-hình)).
+
+## Phát hành bản mới
+
+1. Tăng version ở **cả hai** chỗ: `ecentric_tiktok/__init__.py` và `pyproject.toml` (CI chặn nếu lệch).
+2. Merge vào `main` → workflow `release` tự tạo tag `v<version>`.
+3. Frappe Cloud → Bench → Apps → làm mới → **Deploy**.
+
+## Chạy test
+
+```bash
+python3 -m unittest discover -s ecentric_tiktok/tests -p 'test_*.py'
+```
+
+Test chạy offline bằng dữ liệu mẫu, không gọi mạng.
+
+## Tài liệu
+
+- [Tài liệu kỹ thuật](docs/ARCHITECTURE.md): kiến trúc, workflow, sequence, ERD, API, lịch chạy.
+- [Bàn giao vận hành](docs/HANDOVER.md): cấu hình, deploy, rollback, quy tắc không được phá.
+- Spec từng phần: `docs/ws*.md`.

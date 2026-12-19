@@ -1,6 +1,6 @@
 # WS3 — Hội thoại với creator (TikTok Affiliate IM)
 
-Trạng thái: concept + spec + prototype (code chạy trên fixture). Chờ Tody duyệt trước khi bật gửi thật.
+Trạng thái: concept + spec + prototype (code chạy trên fixture). Chờ owner duyệt trước khi bật gửi thật.
 
 ## 1. Concept (JTBD)
 
@@ -62,7 +62,7 @@ Khung giao diện cho WS5 (Brand/Ops):
 ## 4. Giới hạn và câu hỏi mở
 
 - `KOC Creator` chưa có trường `creator_open_id`; hiện tìm hội thoại bằng `tiktok_im_uid` (quét tối đa 3 trang × 50 = 3 lần gọi). Khi WS1 thêm trường open id, adapter dùng 1 lần gọi `POST conversations`.
-- `KOC Message Outbox` chưa có trường lưu `provider_message_id`; kết quả đã trả về nhưng dispatcher chưa ghi. Thêm trường = đổi schema CRM, cần Tody duyệt.
+- `KOC Message Outbox` chưa có trường lưu `provider_message_id`; kết quả đã trả về nhưng dispatcher chưa ghi. Thêm trường = đổi schema CRM, cần owner duyệt.
 - Mã lỗi token của TikTok chưa xác minh (fixture `im_token_invalid_synthetic.json` là giả định); phân loại dựa vào HTTP 401/403 và chữ "access token".
 - Độ dài tối đa của tin TEXT chưa có trong OAS: chưa chặn.
 - Mọi người có quyền đọc `KOC Creator` đọc được mọi hội thoại của shop (phù hợp Ops nội bộ; không mở cho brand/creator portal).

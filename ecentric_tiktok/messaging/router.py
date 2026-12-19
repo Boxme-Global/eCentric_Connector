@@ -50,7 +50,7 @@ def _channel_allows_campaign_and_creator(code, event_type, cfg, creator_channels
         return False
 
     cr = creator_channels or {}
-    if code == "TIKTOK_IM" and not cr.get("tiktok_im_uid"):
+    if code == "TIKTOK_IM" and not (cr.get("tiktok_im_uid") or cr.get("tiktok_open_id")):
         return False
     if code in ("ZALO_OA", "ZALO_ZNS") and not (cr.get("zalo_oa_uid") or cr.get("zalo_personal_uid")):
         return False

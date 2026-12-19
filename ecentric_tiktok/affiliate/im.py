@@ -165,6 +165,15 @@ def _require(doctype, ptype, name=None):
         frappe.throw(_("Not permitted"), frappe.PermissionError)
 
 
+def creator_ids(creator):
+    """tiktok_open_id (WS1 field, may not exist yet) first; tiktok_im_uid as fallback for older creators."""
+    fields = ["tiktok_im_uid"]
+    if frappe.get_meta("KOC Creator").has_field("tiktok_open_id"):
+        fields.append("tiktok_open_id")
+    row = frappe.db.get_value("KOC Creator", creator, fields, as_dict=True) or {}
+    return {"creator_open_id": row.get("tiktok_open_id") or "", "tiktok_im_uid": row.get("tiktok_im_uid") or ""}
+
+
 def _is_mock():
     return int(frappe.db.get_single_value("KOC Settings", "mock_mode") or 0) == 1
 
@@ -203,9 +212,9 @@ def api_send(creator, text, client_token):
     if not cache.set(lock_key, "1", ex=SEND_DEDUP_SECONDS, nx=True):
         return {**(cache.get_value(result_key) or {}), "duplicate": True}
     try:
-        im_uid = frappe.db.get_value("KOC Creator", creator, "tiktok_im_uid")
+        ids = creator_ids(creator)
         client = get_client(allow_write=True)
-        conv = resolve_conversation(client, creator_im_id=im_uid) if im_uid else None
+        conv = resolve_conversation(client, ids["creator_open_id"], ids["tiktok_im_uid"])
         if not conv:
             frappe.throw(_("No TikTok conversation found for this creator"))
         result = {"conversation_id": conv["conversation_id"], **send_text(client, conv["conversation_id"], text)}

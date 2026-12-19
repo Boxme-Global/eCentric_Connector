@@ -152,6 +152,12 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(t.calls, [])
         self.assertEqual(message_text("not json"), "")
 
+    def test_open_id_used_first(self):
+        c, t = client([fx("im_create_conversation.json"), fx("im_send_ok.json")], allow_write=True)
+        res = send_tiktok_affiliate_message("", "SHIPPED", self.BODY, mock_mode=0, creator_open_id="uACafQ", client=c)
+        self.assertEqual(res["conversation_id"], "7451873679308620009")
+        self.assertEqual(t.calls[0]["path"], "/affiliate_seller/202508/conversations")
+
     def test_conversation_not_found(self):
         c, _ = client([fx("im_conversations_p2.json")], allow_write=True)
         res = send_tiktok_affiliate_message("999", "SHIPPED", self.BODY, mock_mode=0, client=c)
@@ -225,8 +231,8 @@ class FakeFrappe:
             def get_single_value(self, doctype, field):
                 return 0
 
-            def get_value(self, doctype, name, field):
-                return CREATOR_IM
+            def get_value(self, doctype, name, fields, as_dict=False):
+                return {"tiktok_im_uid": CREATOR_IM}
 
         class Doc:
             def add_comment(self, kind, text):
@@ -234,6 +240,9 @@ class FakeFrappe:
 
         self.db = Db()
         self._doc = Doc()
+
+    def get_meta(self, doctype):
+        return type("M", (), {"has_field": lambda self, f: False})()
 
     def has_permission(self, doctype, ptype, doc=None):
         return self.allowed

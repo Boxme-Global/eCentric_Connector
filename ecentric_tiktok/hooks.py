@@ -27,9 +27,11 @@ permission_query_conditions = {
 
 scheduler_events = {
     "cron": {
+        # WS4: TikTok sample applications + affiliate orders (read-only, idempotent)
+        "*/30 * * * *": ["ecentric_tiktok.affiliate.sync.poll"],
+        "30 3 * * *": ["ecentric_tiktok.affiliate.sync.poll_deep"],
         "0 4 * * *": [
             "ecentric_tiktok.tiktok.token_vault.refresh_expiring_tokens",
-            "ecentric_tiktok.tiktok.gateway.sync_orders_4_realms",
             "ecentric_tiktok.tiktok.gateway.sync_shoppable_video_stats",
             "ecentric_tiktok.audiences.tasks.refresh_segment_counts",
             "ecentric_tiktok.koc_ops.region_aggregator.sync_creator_region_metrics",

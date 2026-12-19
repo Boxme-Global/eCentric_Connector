@@ -1,1 +1,1 @@
-"""TikTok Shop affiliate seller API wrappers (built on tiktok.client.TikTokClient)."""
+"""TikTok Shop affiliate (seller) workflows built on tiktok.client."""

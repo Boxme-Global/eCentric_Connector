@@ -12,7 +12,8 @@ from ecentric_tiktok.tiktok.gateway import sign_request
 
 BASE_URL = "https://open-api.tiktokglobalshop.com"
 RATE_LIMIT_CODE = 36009002
-READ_SUFFIXES = ("/search", "/query", "/list", "/filter", "/status", "/performance", "/shops", "/category_assets")
+READ_SUFFIXES = ("/search", "/query", "/list", "/filter", "/status", "/performance", "/shops", "/category_assets",
+                 "/conflicts/check")
 SECRET_KEYS = ("sign", "access_token", "app_secret")
 
 

@@ -1,0 +1,1 @@
+{"code": 0, "message": "Success", "request_id": "fx-outreach", "data": {"data": {"total": 2, "connect_list": [{"id": "r1", "creator_open_id": "oid-001", "has_sent_invitation": true, "has_sent_im_message": false, "is_paired": false}, {"id": "r2", "creator_open_id": "oid-002", "has_sent_invitation": true, "has_sent_im_message": true, "is_paired": true}]}}}

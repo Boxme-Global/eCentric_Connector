@@ -1,0 +1,1 @@
+{"code": 0, "message": "Success", "request_id": "fx-create", "data": {"target_collaboration": {"id": "7302000000000000042"}, "invalid_open_id_list": ["oid-013"], "invalid_product_id_list": [], "target_collaboration_conflicts": [{"creator_user_open_id": "oid-021", "product_id": "1729000877"}]}}

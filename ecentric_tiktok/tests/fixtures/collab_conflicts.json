@@ -1,0 +1,1 @@
+{"code": 0, "message": "Success", "request_id": "fx-conflicts", "data": {"has_conflict": true, "conflict_items": [{"creator_open_id": "oid-007", "product_id": "1729000412", "existing_collaboration_id": "7301000000000000001"}]}}

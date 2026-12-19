@@ -273,6 +273,34 @@ class ClientConfigTests(unittest.TestCase):
         self.assertNotIsInstance(ctx.exception, KeyError)
         self.assertIn("not connected", str(ctx.exception))
 
+    def test_web_client_does_not_wait_on_429(self):
+        from unittest import mock
+        env = {"TIKTOK_APP_KEY": "k", "TIKTOK_APP_SECRET": "s", "TIKTOK_SANDBOX_ACCESS_TOKEN": "t"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            client = cr._client()
+        self.assertEqual(client._max_429, 0)
+
+
+class BusyGateTests(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        self.cache = {}
+        fake = types.SimpleNamespace(get_value=self.cache.get,
+                                     set_value=lambda k, v, expires_in_sec=None: self.cache.__setitem__(k, v))
+        patcher = mock.patch.object(frappe, "cache", lambda: fake, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_429_blocks_next_search_for_a_minute(self):
+        from ecentric_tiktok.tiktok.client import RATE_LIMIT_CODE, TikTokApiError
+        cr._assert_not_busy()
+        with self.assertRaises(Exception) as ctx:
+            cr._raise_friendly(TikTokApiError(RATE_LIMIT_CODE, "rate limited"))
+        self.assertIn("busy", str(ctx.exception))
+        self.assertTrue(self.cache.get(cr.BUSY_KEY))
+        with self.assertRaises(Exception):
+            cr._assert_not_busy()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,7 @@ API (offline OAS trong `tts-openapi-guide`), gọi qua `TikTokClient` của WS0,
 
 | Việc | Endpoint | Ghi? |
 |---|---|---|
-| Danh sách hội thoại | `GET /affiliate_seller/202505/conversations` (page_size ≤ 50) | đọc |
+| Danh sách hội thoại | `GET /affiliate_seller/202412/conversations` (202505 bị site trả "Invalid API version") (page_size ≤ 50) | đọc |
 | Lấy/tạo hội thoại theo `creator_open_id` | `POST /affiliate_seller/202508/conversations` | ghi |
 | Lịch sử tin | `GET /affiliate_seller/202412/conversation/{id}/messages` (page_size ≤ 20) | đọc |
 | Gửi tin TEXT | `POST /affiliate_seller/202412/conversations/{id}/messages` | ghi |

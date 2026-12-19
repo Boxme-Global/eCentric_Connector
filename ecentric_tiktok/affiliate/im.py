@@ -1,7 +1,7 @@
 """WS3 — Affiliate IM: conversations and messages with creators (seller API).
 
 Endpoints (offline OAS, tts-openapi-guide):
-- GET  /affiliate_seller/202505/conversations                         list (page_size <= 50)
+- GET  /affiliate_seller/202412/conversations                         list (page_size <= 50; 202505 answers "Invalid API version" live)
 - POST /affiliate_seller/202508/conversations                         get or create by creator_open_id (write)
 - GET  /affiliate_seller/202412/conversation/{id}/messages            history (page_size <= 20)
 - POST /affiliate_seller/202412/conversations/{id}/messages           send (write)
@@ -18,7 +18,7 @@ except ImportError:  # offline unit tests
     def _(text):
         return text
 
-PATH_LIST = "/affiliate_seller/202505/conversations"
+PATH_LIST = "/affiliate_seller/202412/conversations"
 PATH_CREATE = "/affiliate_seller/202508/conversations"
 PATH_MESSAGES = "/affiliate_seller/202412/conversation/{cid}/messages"
 PATH_SEND = "/affiliate_seller/202412/conversations/{cid}/messages"

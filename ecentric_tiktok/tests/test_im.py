@@ -58,7 +58,7 @@ class ImWrapperTests(unittest.TestCase):
         c, t = client([fx("im_conversations_p1.json")])
         page = im.list_conversations(c, 20)
         call = t.calls[0]
-        self.assertEqual((call["method"], call["path"]), ("GET", "/affiliate_seller/202505/conversations"))
+        self.assertEqual((call["method"], call["path"]), ("GET", "/affiliate_seller/202412/conversations"))
         self.assertEqual(call["query"]["page_size"], "20")
         self.assertEqual(call["query"]["only_need_conversation_id"], "false")
         self.assertEqual(page["next_page_token"], "tok-2")

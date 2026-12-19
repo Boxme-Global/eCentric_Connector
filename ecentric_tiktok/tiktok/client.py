@@ -81,12 +81,14 @@ def _default_transport(method, url, headers, body, timeout):
 class TikTokClient:
     def __init__(self, app_key, app_secret, access_token, shop_cipher=None, base_url=BASE_URL,
                  allow_write=False, limiter=None, transport=None, sleep=time.sleep,
-                 timeout=20, max_429_retries=2, cool_down_seconds=60):
+                 timeout=20, max_429_retries=2, cool_down_seconds=60, heavy_limiter=None):
         self.app_key = app_key
         self.shop_cipher = shop_cipher
         self.base_url = base_url.rstrip("/")
         self.allow_write = allow_write
         self.limiter = limiter or RateLimiter(sleep=sleep)
+        # Search endpoints are "heavy read": TikTok suggests 0.2-1 req/s; 429s were seen on marketplace search only.
+        self.heavy_limiter = heavy_limiter or RateLimiter(min_interval=5.0, sleep=sleep)
         self._secret = app_secret
         self._token = access_token
         self._transport = transport or _default_transport
@@ -121,8 +123,9 @@ class TikTokClient:
         raw_body = json.dumps(body, separators=(",", ":")) if body is not None else ("{}" if method != "GET" else "")
         attempt_429 = 0
         attempt_5xx = 0
+        limiter = self.heavy_limiter if path.rstrip("/").endswith("/search") else self.limiter
         while True:
-            self.limiter.acquire()
+            limiter.acquire()
             params["timestamp"] = str(int(time.time()))
             params.pop("sign", None)
             params["sign"] = sign_request(path, params, self._secret, raw_body)
@@ -144,7 +147,7 @@ class TikTokClient:
             code = payload.get("code", 0 if status == 200 else status)
             if status == 429 or code == RATE_LIMIT_CODE:
                 retry_after = float((resp_headers or {}).get("Retry-After") or self._cool_down)
-                self.limiter.cool_down(retry_after)
+                limiter.cool_down(retry_after)
                 if attempt_429 < self._max_429:
                     attempt_429 += 1
                     continue

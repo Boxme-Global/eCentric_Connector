@@ -1,0 +1,6 @@
+{"count": 4, "next": null, "previous": null, "results": [
+ {"product_id": 1, "sku": "DB-MILK-01", "name": "Demo milk 1", "shop_id": 9101},
+ {"product_id": 2, "sku": "DB-MILK-02", "name": "Demo milk 2", "shop_id": 9101},
+ {"product_id": 3, "sku": "DB-MILK-03", "name": "Demo milk 3", "shop_id": 9102},
+ {"product_id": 4, "sku": "DB-MILK-04", "name": "Demo milk 4", "shop_id": 9103}
+]}

@@ -5,13 +5,14 @@ have a value, and nothing is reported as Sent unless Zalo returns a msg_id. Cred
 (`zalo_oa_access_token`, optional `zalo_zns_endpoint`, `zalo_zns_mode` = "development"); never from code.
 
 Request shape (POST {endpoint}, header access_token, JSON {phone, template_id, template_data, tracking_id[, mode]})
-follows public SDK docs; confirm against Zalo's official ZNS docs before the first real send.
+matches Zalo's official send-by-phone doc (checked 2026-12-19); tracking_id is letters and digits only, 48 max.
 """
 import json
 import re
 
 DEFAULT_ENDPOINT = "https://business.openapi.zalo.me/message/template"
 TIMEOUT = 15
+RETRYABLE = {-133}  # night block: the same message is accepted after the quiet period
 
 
 def _result(status, **extra):
@@ -61,7 +62,7 @@ def send_zns(phone, template, data, tracking_id, conf, mock_mode, http_post=None
     if not token:
         return _result("Waiting", error_code="ZNS_NOT_CONFIGURED")
     body = {"phone": phone, "template_id": template["template_id"],
-            "template_data": {k: str(v) for k, v in (data or {}).items()}, "tracking_id": tracking_id}
+            "template_data": {k: str(v) for k, v in (data or {}).items()}, "tracking_id": re.sub(r"[^0-9A-Za-z]", "", str(tracking_id))[:48]}
     if (conf or {}).get("zalo_zns_mode") == "development":
         body["mode"] = "development"
     if http_post is None:
@@ -75,6 +76,9 @@ def send_zns(phone, template, data, tracking_id, conf, mock_mode, http_post=None
         return _result("Unknown", error_code="NETWORK", error_message=type(exc).__name__)
     code = int(payload.get("error", -1))
     if code == 0 and (payload.get("data") or {}).get("msg_id"):
-        return _result("Sent", provider_message_id=str(payload["data"]["msg_id"]))
-    # Zalo error codes are not mapped yet (unverified list): every refusal is final and shows its code to Ops.
-    return _result("Failed Permanent", error_code=f"ZNS_{code}", error_message=str(payload.get("message") or "")[:200])
+        quota = (payload["data"].get("quota") or {})
+        return _result("Sent", provider_message_id=str(payload["data"]["msg_id"]),
+                       quota={"daily": quota.get("dailyQuota"), "remaining": quota.get("remainingQuota")})
+    # Only the codes seen in Zalo's docs are mapped; every other refusal is final and shows its code to Ops.
+    status = "Failed Retryable" if code in RETRYABLE else "Failed Permanent"
+    return _result(status, error_code=f"ZNS_{code}", error_message=str(payload.get("message") or "")[:200])

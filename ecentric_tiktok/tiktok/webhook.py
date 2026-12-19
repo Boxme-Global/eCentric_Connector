@@ -1,4 +1,4 @@
-"""TikTok webhooks forwarded by Omisell (shared Creator ScaleUp app).
+"""TikTok webhooks forwarded by Omisell (shared TikTok Shop app).
 
 Omisell owns the app's webhook URL. It ACKs TikTok, then forwards the raw body and the original
 `Authorization` header here, only for shops eCentric works with. We verify TikTok's signature

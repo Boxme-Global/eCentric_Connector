@@ -1,7 +1,7 @@
 # Handover: `ecentric_tiktok` (eCentric Connector)
 
 Read this first if you take over the app. It covers config, deploy, rollback and the rules that must
-not be broken. Specs for each feature are in `docs/ws*.md`.
+not be broken. Architecture, workflows, sequence diagrams and ERD: [`ARCHITECTURE.md`](ARCHITECTURE.md). Specs for each feature are in `docs/ws*.md`.
 
 ## 1. What runs where
 

@@ -186,12 +186,47 @@ def api_conversations(page_token=None):
     return list_conversations(get_client(), 20, page_token or None)
 
 
+def to_site_time(unix_seconds):
+    import datetime as dt
+
+    from frappe.utils import convert_utc_to_system_timezone
+    utc = dt.datetime.fromtimestamp(int(unix_seconds), tz=dt.UTC).replace(tzinfo=None)
+    return convert_utc_to_system_timezone(utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def latest_inbound(messages):
+    inbound = [m for m in messages if m["direction"] == "in"]
+    return inbound[-1] if inbound else None
+
+
+def save_last_inbound(creator, message):
+    """Keep KOC Creator.tiktok_last_inbound_* (if the fields exist) on the newest creator message."""
+    meta = frappe.get_meta("KOC Creator")
+    if not message or not meta.has_field("tiktok_last_inbound_at"):
+        return False
+    at = to_site_time(message["create_time"])
+    current = frappe.db.get_value("KOC Creator", creator, "tiktok_last_inbound_at")
+    if current and str(current)[:19] >= at:
+        return False
+    text = message["text"] or f"[{message['type']}]"
+    frappe.db.set_value("KOC Creator", creator,
+                        {"tiktok_last_inbound_text": text[:500], "tiktok_last_inbound_at": at},
+                        update_modified=False)
+    frappe.db.commit()
+    return True
+
+
 @_whitelist
-def api_messages(conversation_id, page_token=None, creator_im_id=""):
-    _require("KOC Creator", "read")
+def api_messages(conversation_id, page_token=None, creator=None):
+    """Message history. With creator: marks direction and stores the newest creator message."""
+    _require("KOC Creator", "read", creator)
     if _is_mock():
         return {"messages": [], "next_page_token": "", "mock_mode": True}
-    return list_messages(get_client(), conversation_id, 20, page_token or None, creator_im_id)
+    im_uid = frappe.db.get_value("KOC Creator", creator, "tiktok_im_uid") if creator else ""
+    out = list_messages(get_client(), conversation_id, 20, page_token or None, im_uid or "")
+    if creator and not page_token:
+        save_last_inbound(creator, latest_inbound(out["messages"]))
+    return out
 
 
 @_whitelist

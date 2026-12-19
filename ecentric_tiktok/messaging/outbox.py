@@ -225,6 +225,7 @@ def dispatch_outbox_cycle():
     creator_fields = ["tiktok_im_uid", "zalo_oa_uid", "zalo_personal_uid", "fb_psid"]
     if frappe.get_meta("KOC Creator").has_field("tiktok_open_id"):
         creator_fields.append("tiktok_open_id")
+    has_msg_id = frappe.get_meta("KOC Message Outbox").has_field("provider_message_id")
     for item in queued:
         cur_stage = frappe.db.get_value("KOC Campaign Member", item.get("campaign_member"), "stage") or ""
         policy = frappe.db.get_value("KOC Campaign", item.get("campaign"), "notification_policy_json") or ""
@@ -235,6 +236,8 @@ def dispatch_outbox_cycle():
             frappe.db.set_value("KOC Message Outbox", item["name"], "channel", res["channel"])
         if res.get("sent_at"):
             frappe.db.set_value("KOC Message Outbox", item["name"], "sent_at", res["sent_at"])
+            if res.get("provider_message_id") and has_msg_id:
+                frappe.db.set_value("KOC Message Outbox", item["name"], "provider_message_id", res["provider_message_id"])
             sent += 1
         if "retry_count" in res:
             frappe.db.set_value("KOC Message Outbox", item["name"], "retry_count", res["retry_count"])

@@ -216,12 +216,23 @@ class FakeCache:
         self.store.pop(key, None)
 
 
+class FakeFrappeMeta:
+    def __init__(self, fields):
+        self.fields = fields
+
+    def has_field(self, name):
+        return name in self.fields
+
+
 class FakeFrappe:
     class PermissionError(Exception):
         pass
 
-    def __init__(self, allowed=True):
+    def __init__(self, allowed=True, fields=()):
         self.allowed = allowed
+        self.fields = fields
+        self.saved = {}
+        self.stored_at = None
         self._cache = FakeCache()
         self.comments = []
         self.session = type("S", (), {"user": "ops@example.com"})()
@@ -232,7 +243,17 @@ class FakeFrappe:
                 return 0
 
             def get_value(self, doctype, name, fields, as_dict=False):
+                if fields == "tiktok_im_uid":
+                    return CREATOR_IM
+                if fields == "tiktok_last_inbound_at":
+                    return frappe_self.stored_at
                 return {"tiktok_im_uid": CREATOR_IM}
+
+            def set_value(self, doctype, name, values, update_modified=True):
+                frappe_self.saved = values
+
+            def commit(self):
+                pass
 
         class Doc:
             def add_comment(self, kind, text):
@@ -242,7 +263,7 @@ class FakeFrappe:
         self._doc = Doc()
 
     def get_meta(self, doctype):
-        return type("M", (), {"has_field": lambda self, f: False})()
+        return FakeFrappeMeta(self.fields)
 
     def has_permission(self, doctype, ptype, doc=None):
         return self.allowed
@@ -287,6 +308,34 @@ class ApiSendTests(unittest.TestCase):
         with self.assertRaises(FakeFrappe.PermissionError):
             im.api_send("KOC-1", "hi", "tok-3")
         self.assertEqual(t.calls, [])
+
+
+class LastInboundTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = (im.frappe, im.get_client, im.to_site_time)
+        im.to_site_time = lambda ts: "2025-12-19 09:06:40"
+
+    def tearDown(self):
+        im.frappe, im.get_client, im.to_site_time = self.saved
+
+    def test_stores_newest_creator_message(self):
+        c, _ = client([fx("im_messages.json")])
+        im.frappe = FakeFrappe(fields=("tiktok_last_inbound_at",))
+        im.get_client = lambda allow_write=False: c
+        out = im.api_messages(CONV, creator="KOC-1")
+        self.assertEqual(out["messages"][-1]["direction"], "in")
+        self.assertEqual(im.frappe.saved["tiktok_last_inbound_text"], "Dạ em nhận được mẫu rồi ạ")
+
+    def test_skips_when_field_missing_or_older(self):
+        c, _ = client([fx("im_messages.json"), fx("im_messages.json")])
+        im.get_client = lambda allow_write=False: c
+        im.frappe = FakeFrappe(fields=())
+        im.api_messages(CONV, creator="KOC-1")
+        self.assertEqual(im.frappe.saved, {})
+        im.frappe = FakeFrappe(fields=("tiktok_last_inbound_at",))
+        im.frappe.stored_at = "2025-12-19 10:00:00"
+        im.api_messages(CONV, creator="KOC-1")
+        self.assertEqual(im.frappe.saved, {})
 
 
 if __name__ == "__main__":

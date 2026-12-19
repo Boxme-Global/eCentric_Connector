@@ -1,0 +1,91 @@
+{
+ "code": 0,
+ "message": "Success",
+ "request_id": "20261219FIXTURE",
+ "data": {
+  "products": [
+   {
+    "id": "1729442777527587334",
+    "name": "Sữa Friso Gold 4 850g",
+    "shop_name": "Friso Store Vietnam",
+    "review_status": "APPROVED",
+    "category": {
+     "id": "12222",
+     "name": "Baby formula"
+    },
+    "lowest_price": {
+     "amount": "485000",
+     "currency": "VND"
+    },
+    "highest_price": {
+     "amount": "525000",
+     "currency": "VND"
+    },
+    "creator_commission_rate": 1000,
+    "partner_commission_rate": 500,
+    "total_commission_rate": 1500,
+    "open_collaboration_commission_rate": 800,
+    "inventory": 89,
+    "sample_quota": 12,
+    "product_sales": 10,
+    "is_available": true,
+    "main_image_url": "https://example.invalid/p.webp"
+   },
+   {
+    "id": "1729442777527587335",
+    "name": "Sữa Friso Gold 4 850g",
+    "shop_name": "Friso Store Vietnam",
+    "review_status": "PENDING",
+    "category": {
+     "id": "12222",
+     "name": "Baby formula"
+    },
+    "lowest_price": {
+     "amount": "485000",
+     "currency": "VND"
+    },
+    "highest_price": {
+     "amount": "525000",
+     "currency": "VND"
+    },
+    "creator_commission_rate": 1000,
+    "partner_commission_rate": 500,
+    "total_commission_rate": 1500,
+    "open_collaboration_commission_rate": 800,
+    "inventory": 89,
+    "sample_quota": 12,
+    "product_sales": 0,
+    "is_available": true,
+    "main_image_url": "https://example.invalid/p.webp"
+   },
+   {
+    "id": "1729442777527587336",
+    "name": "Sữa Friso Gold 4 850g",
+    "shop_name": "Friso Store Vietnam",
+    "review_status": "REJECTED",
+    "category": {
+     "id": "12222",
+     "name": "Baby formula"
+    },
+    "lowest_price": {
+     "amount": "485000",
+     "currency": "VND"
+    },
+    "highest_price": {
+     "amount": "525000",
+     "currency": "VND"
+    },
+    "creator_commission_rate": 1000,
+    "partner_commission_rate": 500,
+    "total_commission_rate": 1500,
+    "open_collaboration_commission_rate": 800,
+    "inventory": 89,
+    "sample_quota": 12,
+    "product_sales": 0,
+    "is_available": true,
+    "main_image_url": "https://example.invalid/p.webp"
+   }
+  ],
+  "total_count": 3
+ }
+}

@@ -1,0 +1,104 @@
+{
+ "code": 0,
+ "message": "Success",
+ "request_id": "20261219FIXTURE",
+ "data": {
+  "sku_orders": [
+   {
+    "id": "576962796354307767",
+    "sku_id": "1729793769377925388",
+    "product_id": "1729442777527587334",
+    "product_name": "Sữa Friso Gold 4 850g",
+    "campaign_id": "7360590375814268715",
+    "creator_username": "@MeBi.Review",
+    "content_type": "VIDEO",
+    "content_id": "7494337156519332665",
+    "quantity": 2,
+    "price": {
+     "amount": "485000",
+     "currency": "VND"
+    },
+    "settle_status": "INELIGIBLE",
+    "fully_return": "Yes",
+    "create_time": 1766000000,
+    "last_update_time": 1766100000,
+    "estimated_commission_base": {
+     "amount": "970000",
+     "currency": "VND"
+    },
+    "estimated_partner_standard_commission": {
+     "amount": "48500",
+     "currency": "VND"
+    },
+    "estimated_partner_shop_ads_commission": {
+     "amount": "0",
+     "currency": "VND"
+    },
+    "estimated_partner_tap_bonus_commission": {
+     "amount": "1500",
+     "currency": "VND"
+    },
+    "estimated_creator_standard_commission": {
+     "amount": "97000",
+     "currency": "VND"
+    },
+    "estimated_creator_shop_ads_commission": {
+     "amount": "0",
+     "currency": "VND"
+    },
+    "estimated_creator_tap_bonus_commission": {
+     "amount": "0",
+     "currency": "VND"
+    }
+   },
+   {
+    "id": "576962796354307766",
+    "sku_id": "1729793769377925388",
+    "product_id": "1729442777527587334",
+    "product_name": "Sữa Friso Gold 4 850g",
+    "campaign_id": "7360590375814268715",
+    "creator_username": "@MeBi.Review",
+    "content_type": "VIDEO",
+    "content_id": "7494337156519332665",
+    "quantity": 2,
+    "price": {
+     "amount": "485000",
+     "currency": "VND"
+    },
+    "settle_status": "PENDING",
+    "fully_return": "No",
+    "create_time": 1766000000,
+    "last_update_time": 1766100000,
+    "estimated_commission_base": {
+     "amount": "970000",
+     "currency": "VND"
+    },
+    "estimated_partner_standard_commission": {
+     "amount": "48500",
+     "currency": "VND"
+    },
+    "estimated_partner_shop_ads_commission": {
+     "amount": "0",
+     "currency": "VND"
+    },
+    "estimated_partner_tap_bonus_commission": {
+     "amount": "1500",
+     "currency": "VND"
+    },
+    "estimated_creator_standard_commission": {
+     "amount": "97000",
+     "currency": "VND"
+    },
+    "estimated_creator_shop_ads_commission": {
+     "amount": "0",
+     "currency": "VND"
+    },
+    "estimated_creator_tap_bonus_commission": {
+     "amount": "0",
+     "currency": "VND"
+    }
+   }
+  ],
+  "total_count": 4
+ }
+}

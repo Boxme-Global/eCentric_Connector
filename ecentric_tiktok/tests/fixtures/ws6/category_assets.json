@@ -1,0 +1,25 @@
+{
+ "code": 0,
+ "message": "Success",
+ "request_id": "20261219FIXTURE",
+ "data": {
+  "category_assets": [
+   {
+    "cipher": "TTP_VNfixture0001",
+    "category": {
+     "id": 3,
+     "name": "Seller and Scalable Creator Match-Up"
+    },
+    "target_market": "VN"
+   },
+   {
+    "cipher": "TTP_USfixture0002",
+    "category": {
+     "id": 3,
+     "name": "Seller and Scalable Creator Match-Up"
+    },
+    "target_market": "US"
+   }
+  ]
+ }
+}

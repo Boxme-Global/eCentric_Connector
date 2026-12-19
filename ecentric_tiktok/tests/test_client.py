@@ -9,7 +9,7 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from ecentric_tiktok.tiktok.client import (  # noqa: E402
-    RateLimiter, TikTokApiError, TikTokClient, WriteNotAllowed, is_read,
+    RateLimiter, TikTokApiError, TikTokClient, WriteNotAllowed, _interval, is_read, rate_status,
 )
 from ecentric_tiktok.tiktok.gateway import sign_request  # noqa: E402
 
@@ -172,6 +172,35 @@ class FromEnvTests(unittest.TestCase):
             TikTokClient.from_env()
         self.assertIn("TIKTOK_SANDBOX_ACCESS_TOKEN", str(cm.exception))
         self.assertNotIn("SECRET-1", str(cm.exception))
+
+
+class CipherAndQuotaTests(unittest.TestCase):
+    def test_authorization_endpoint_gets_no_shop_cipher(self):
+        c, t, _ = make_client([ok(), ok()])
+        c.request("GET", "/authorization/202309/shops")
+        c.request("GET", "/affiliate_seller/202508/conversations")
+        q0 = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(t.calls[0][1]).query))
+        q1 = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(t.calls[1][1]).query))
+        self.assertNotIn("shop_cipher", q0)
+        self.assertEqual(q1["shop_cipher"], "CIPHER")
+
+    def test_interval_config_is_validated(self):
+        self.assertEqual(_interval("2.5", 1.0), 2.5)
+        for bad in (None, "", "abc", "0", "0.05", "-3", "9999"):
+            self.assertEqual(_interval(bad, 5.0), 5.0)
+
+    def test_rate_limit_callback_called_per_429(self):
+        seen = []
+        c, _, _ = make_client([(429, {}, fixture("rate_limited.json"))] * 3, on_rate_limit=seen.append)
+        with self.assertRaises(TikTokApiError):
+            c.request("POST", "/affiliate_seller/202508/marketplace_creators/search", {"page_size": 12}, {})
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(seen[0], "/affiliate_seller/202508/marketplace_creators/search")
+
+    def test_rate_status_offline_defaults(self):
+        st = rate_status()
+        self.assertEqual((st["min_interval"], st["heavy_interval"], st["today_429"]), (1.0, 5.0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

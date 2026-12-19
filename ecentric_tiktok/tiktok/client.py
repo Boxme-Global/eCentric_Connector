@@ -15,6 +15,12 @@ RATE_LIMIT_CODE = 36009002
 READ_SUFFIXES = ("/search", "/query", "/list", "/filter", "/status", "/performance", "/shops", "/category_assets",
                  "/conflicts/check")
 SECRET_KEYS = ("sign", "access_token", "app_secret")
+NO_CIPHER_PREFIXES = ("/authorization/",)  # these endpoints reject shop_cipher (400 "shop_cipher not required")
+DEFAULT_INTERVAL = 1.0
+DEFAULT_HEAVY_INTERVAL = 5.0
+MIN_INTERVAL = 0.2  # never configure faster than TikTok's heavy-read guidance of 5 req/s ceiling
+MAX_INTERVAL = 60.0
+COUNTER_PREFIX = "ecentric_tiktok:429:"
 
 
 class TikTokApiError(Exception):
@@ -31,6 +37,56 @@ class WriteNotAllowed(Exception):
 
 class MissingCredentials(KeyError):
     """Subclass of KeyError so callers that caught the old os.environ KeyError keep working."""
+
+
+def _interval(raw, default):
+    """Configured spacing in seconds; anything missing, non-numeric or outside 0.2-60 falls back to the default."""
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return val if MIN_INTERVAL <= val <= MAX_INTERVAL else default
+
+
+def _redis():
+    try:
+        import frappe
+        return frappe.cache() if callable(frappe.cache) else frappe.cache
+    except Exception:
+        return None
+
+
+def count_429(path=""):
+    """Best effort daily counter of rate-limit answers (Redis); never raises into the API call."""
+    cache = _redis()
+    if cache is None:
+        return
+    try:
+        day = time.strftime("%Y%m%d")
+        key = cache.make_key(COUNTER_PREFIX + day)
+        cache.incr(key)
+        cache.expire(key, 3 * 86400)
+        cache.set(cache.make_key(COUNTER_PREFIX + "last"), f"{int(time.time())} {path}", ex=3 * 86400)
+    except Exception:
+        pass
+
+
+def rate_status():
+    """Limits in force and today's 429 count, for the Settings page. No secrets."""
+    def conf(name):
+        return os.environ.get(name.upper()) or _site_conf(name)
+    out = {"min_interval": _interval(conf("tiktok_min_interval"), DEFAULT_INTERVAL),
+           "heavy_interval": _interval(conf("tiktok_heavy_interval"), DEFAULT_HEAVY_INTERVAL),
+           "today_429": 0, "last_429": ""}
+    cache = _redis()
+    if cache is not None:
+        try:
+            out["today_429"] = int(cache.get(cache.make_key(COUNTER_PREFIX + time.strftime("%Y%m%d"))) or 0)
+            last = cache.get(cache.make_key(COUNTER_PREFIX + "last"))
+            out["last_429"] = last.decode() if isinstance(last, bytes) else (last or "")
+        except Exception:
+            pass
+    return out
 
 
 def _site_conf(key):
@@ -81,14 +137,14 @@ def _default_transport(method, url, headers, body, timeout):
 class TikTokClient:
     def __init__(self, app_key, app_secret, access_token, shop_cipher=None, base_url=BASE_URL,
                  allow_write=False, limiter=None, transport=None, sleep=time.sleep,
-                 timeout=20, max_429_retries=2, cool_down_seconds=60, heavy_limiter=None):
+                 timeout=20, max_429_retries=2, cool_down_seconds=60, heavy_limiter=None, on_rate_limit=None):
         self.app_key = app_key
         self.shop_cipher = shop_cipher
         self.base_url = base_url.rstrip("/")
         self.allow_write = allow_write
         self.limiter = limiter or RateLimiter(sleep=sleep)
         # Search endpoints are "heavy read": TikTok suggests 0.2-1 req/s; 429s were seen on marketplace search only.
-        self.heavy_limiter = heavy_limiter or RateLimiter(min_interval=5.0, sleep=sleep)
+        self.heavy_limiter = heavy_limiter or RateLimiter(min_interval=DEFAULT_HEAVY_INTERVAL, sleep=sleep)
         self._secret = app_secret
         self._token = access_token
         self._transport = transport or _default_transport
@@ -96,6 +152,7 @@ class TikTokClient:
         self._timeout = timeout
         self._max_429 = max_429_retries
         self._cool_down = cool_down_seconds
+        self._on_rate_limit = on_rate_limit
 
     @classmethod
     def from_env(cls, token_env="TIKTOK_SANDBOX_ACCESS_TOKEN", shop_cipher_env="TIKTOK_SANDBOX_SHOP_CIPHER", **kw):
@@ -107,6 +164,12 @@ class TikTokClient:
             if required and not val:
                 raise MissingCredentials(f"{name} is not set (environment or site config {name.lower()})")
             return val or None
+        if "limiter" not in kw:
+            kw["limiter"] = RateLimiter(min_interval=_interval(get("TIKTOK_MIN_INTERVAL", required=False), DEFAULT_INTERVAL))
+        if "heavy_limiter" not in kw:
+            kw["heavy_limiter"] = RateLimiter(
+                min_interval=_interval(get("TIKTOK_HEAVY_INTERVAL", required=False), DEFAULT_HEAVY_INTERVAL))
+        kw.setdefault("on_rate_limit", count_429)
         return cls(get("TIKTOK_APP_KEY"), get("TIKTOK_APP_SECRET"), get(token_env),
                    shop_cipher=get(shop_cipher_env, required=False) if shop_cipher_env else None, **kw)
 
@@ -119,7 +182,7 @@ class TikTokClient:
             raise WriteNotAllowed(f"{method} {path} is not a read call; pass allow_write=True to enable")
         params = {k: str(v) for k, v in (query or {}).items() if v is not None}
         params["app_key"] = self.app_key
-        if self.shop_cipher:
+        if self.shop_cipher and not path.startswith(NO_CIPHER_PREFIXES):
             params.setdefault("shop_cipher", self.shop_cipher)
         raw_body = json.dumps(body, separators=(",", ":")) if body is not None else ("{}" if method != "GET" else "")
         attempt_429 = 0
@@ -148,6 +211,8 @@ class TikTokClient:
             code = payload.get("code", 0 if status == 200 else status)
             if status == 429 or code == RATE_LIMIT_CODE:
                 retry_after = float((resp_headers or {}).get("Retry-After") or self._cool_down)
+                if self._on_rate_limit:
+                    self._on_rate_limit(path)
                 limiter.cool_down(retry_after)
                 if attempt_429 < self._max_429:
                     attempt_429 += 1

@@ -40,6 +40,9 @@ SETTLE_MAP = {
     "SETTLED": "Settled",
     "INELIGIBLE": "Refunded Cancelled",
 }
+CONTENT_TYPES = ("SHOP", "VIDEO", "LIVE", "PRE_LIVE", "PROMOTION_PAGE", "LINKSHARE")
+OPTIONAL_FIELDS = {ORDER_DT: ("content_type", "content_id")}
+OPTIONAL_KEYS = {k for fields in OPTIONAL_FIELDS.values() for k in fields}
 ORDER_PAGE_SIZE = 100
 SAMPLE_PAGE_SIZE = 50
 OVERLAP = dt.timedelta(hours=2)
@@ -108,6 +111,12 @@ def settle_status(sku):
     return SETTLE_MAP.get(key, "Unpaid")
 
 
+def content_type(sku):
+    """Format of the creator content that produced the sale (VIDEO = cart video, LIVE = livestream); unknown -> None."""
+    val = str(sku.get("content_type") or "").strip().upper()
+    return val if val in CONTENT_TYPES else None
+
+
 def map_order(order, tz=DEFAULT_TZ):
     """One TikTok affiliate order -> list of KOC Affiliate Order Item values, one per SKU."""
     rows = []
@@ -135,6 +144,8 @@ def map_order(order, tz=DEFAULT_TZ):
             "partner_commission_amt": 0 if void else _money(sku.get(
                 "actual_paid_partner_commission" if settled else "estimated_paid_partner_commission")),
             "order_created_at": _ts(order.get("create_time"), tz),
+            "content_type": content_type(sku),
+            "content_id": str(sku.get("content_id") or "") or None,
             "_link": {
                 "creator_username": (sku.get("creator_username") or "").strip().lstrip("@").lower() or None,
                 "tap_campaign_id": sku.get("campaign_id") or None,
@@ -148,6 +159,8 @@ def _changes(existing, values):
     out = {}
     for k, v in values.items():
         if k.startswith("_") or k == "name":
+            continue
+        if k in OPTIONAL_KEYS and k not in existing:  # field not in the schema yet: nothing to compare or write
             continue
         cur = existing.get(k)
         if isinstance(cur, (dt.datetime, dt.date)):
@@ -271,14 +284,21 @@ class FrappeStore:
         name = frappe.db.get_value(SAMPLE_DT, {"tiktok_sample_application_id": application_id}, "name")
         return frappe.get_doc(SAMPLE_DT, name).as_dict() if name else None
 
+    def _known(self, doctype, values):
+        """Drop fields the DocType does not have yet (content_type/content_id until their schema is applied)."""
+        meta = frappe.get_meta(doctype)
+        optional = OPTIONAL_FIELDS.get(doctype, ())
+        return {k: v for k, v in values.items() if k not in optional or meta.has_field(k)}
+
     def insert(self, doctype, values):
+        values = self._known(doctype, values)
         doc = frappe.get_doc(dict({k: v for k, v in values.items() if not k.startswith("_") and k != "name"},
                                   doctype=doctype))
         doc.insert(ignore_permissions=True)  # system job; rows are scoped by KOC role perms on read
 
     def update(self, doctype, name, changes):
         doc = frappe.get_doc(doctype, name)
-        doc.update(changes)
+        doc.update(self._known(doctype, changes))
         doc.save(ignore_permissions=True)
 
     def _creator(self, username):

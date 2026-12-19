@@ -287,17 +287,22 @@ class AudiencesTests(unittest.TestCase):
         self.assertEqual(gem_cfg["provider"], "gemini")
         self.assertEqual(gem_cfg["decision_model"], GEMINI_DECISION_MODELS[0])
 
-        # get_ai_status never leaks raw key; KOC Viewer loses fingerprint too
+        # get_ai_status never leaks raw key; KOC Viewer may not read the AI config at all
         frappe_stub.conf = {"ai_provider": "openrouter", "openrouter_api_key": "sk-or-v1-secretkey918"}
         frappe_stub._roles = {"KOC Manager"}
         mgr_status = get_ai_status()
         self.assertNotIn("sk-or-v1-secretkey918", json.dumps(mgr_status))
         self.assertEqual(mgr_status["key_fingerprint"], "sk-or-v1-••••918")
 
+        frappe_stub._roles = {"KOC User"}
+        user_status = get_ai_status()
+        self.assertEqual(user_status["key_fingerprint"], "")
+        self.assertTrue(user_status["can_invoke_ai"])
+        self.assertFalse(user_status["can_manage"])
+
         frappe_stub._roles = {"KOC Viewer"}
-        viewer_status = get_ai_status()
-        self.assertEqual(viewer_status["key_fingerprint"], "")
-        self.assertFalse(viewer_status["can_invoke_ai"])
+        with self.assertRaises(frappe_stub.PermissionError):
+            get_ai_status()
         with self.assertRaises(frappe_stub.PermissionError):
             test_ai_provider_connection()
         frappe_stub.conf = {}

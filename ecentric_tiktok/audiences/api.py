@@ -938,6 +938,9 @@ def get_ai_status():
     user = _assert_internal_ops_user()
     can_manage = is_manager_user(user)
     can_invoke = bool(set(frappe.get_roles(user)) & OPS_WRITE_ROLES)
+    if not (can_manage or can_invoke):
+        # Read-only roles (e.g. KOC Viewer) may not see the AI provider, models, limits or quota.
+        frappe.throw(frappe._("Only Ops staff can view the AI configuration."), frappe.PermissionError)
     runtime_cfg, guard_store = _load_ai_context()
     return {
         "provider": runtime_cfg["provider"],

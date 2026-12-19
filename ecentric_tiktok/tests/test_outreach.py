@@ -172,10 +172,10 @@ class KeyAndJobsTests(unittest.TestCase):
         keys = [r["dedup_key"] for r in rows]
         self.assertEqual(len(keys), len(set(keys)))
         an = [r for r in rows if r["creator"] == "an"]
-        self.assertEqual(len(an), 4)
-        self.assertEqual(next(r for r in an if r["channel"] == "zalo_personal")["sender"], "Z1")
-        self.assertEqual({r["channel"] for r in rows if r["status"] == "Queued"}, {"zalo_personal"})
-        self.assertTrue(all(r["status"] == "Waiting Channel" for r in rows if r["channel"] != "zalo_personal"))
+        self.assertEqual({r["channel"] for r in an}, {"Zalo", "Zalo OA", "Zalo ZNS", "TikTok"})  # live option labels
+        self.assertEqual(next(r for r in an if r["channel"] == "Zalo")["sender"], "Z1")
+        self.assertEqual({r["channel"] for r in rows if r["status"] == "Queued"}, {"Zalo"})
+        self.assertTrue(all(r["status"] == "Waiting Channel" for r in rows if r["channel"] != "Zalo"))
 
     def test_tiktok_invite_is_separate_offer(self):
         p = plan(tiktok_invite={"enabled": True, "product_ids": ["1"], "commission_pct": 15})
@@ -211,6 +211,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(ch["tiktok_im"]["accepted"], 0)        # second touch gets no credit
         self.assertEqual(ch["zalo_zns"]["cost"], 300)
         self.assertEqual(r["last_sync_at"], "t")
+
+    def test_live_job_labels_map_to_channel_codes(self):
+        r = wave_report({"a", "b"}, [{"creator": "a", "channel": "Zalo", "status": "Sent", "sent_at": "1"},
+                                     {"creator": "b", "channel": None, "status": "Sent", "sent_at": "2"}])
+        self.assertEqual([(c["channel"], c["sent"]) for c in r["by_channel"]], [("zalo_personal", 2)])
 
     def test_unknown_cost_is_none_not_zero(self):
         r = wave_report({"a"}, [{"creator": "a", "channel": "zalo_zns", "status": "Sent", "sent_at": "1"}])

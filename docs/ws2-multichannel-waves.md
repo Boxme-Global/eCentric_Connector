@@ -53,11 +53,11 @@ Code: `ecentric_tiktok/outreach/plan.py` (pure planner), `report.py` (pure funne
 | `wave_report` | campaign \| wave | funnel{target, sent, replied, accepted, sample, posted, ordered, gmv}, by_channel[{channel, sent, replied, accepted, ordered, gmv, cost}], last_sync_at |
 | `zns_templates` | — | [{template_id, name, status, params[], preview_text, unit_cost}] |
 
-Rules enforced: Zalo personal needs ≥ 3 different templates (rotated per KOC); ZNS only with an approved, fully mapped template; blacklisted never sent; consider group (other open wave, contact in 14 days) off unless included; plan_key must match the review; one job per (wave, KOC, channel) via `dedup_key`; contact values never returned (booleans only). Only Zalo personal jobs start `Queued` (bridge leases them); other channels start `Waiting Channel` until their dispatcher exists.
+Rules enforced: Zalo personal needs ≥ 3 different templates (rotated per KOC); ZNS only with an approved, fully mapped template; blacklisted never sent; consider group (other open wave, contact in 14 days) off unless included; plan_key must match the review; one job per (wave, KOC, channel) via `dedup_key`; contact values never returned (booleans only). Only Zalo personal jobs (`channel = Zalo`) start `Queued`; the wave is created in `Sending` with `sender_pool` = the pinned nicks, because the Deplao lease only reads Sending waves and `channel = Zalo` jobs. Other channels start `Waiting Channel` until their dispatcher exists.
 
 ### Schema needed on the live site (eCentric_CRM `tools/build_schema.py`, owner approval, run from the owner's Mac)
 - `KOC Broadcast Campaign`: `send_mode` (Select ordered/all), `channels_json` (Long Text), `request_id` (Data, indexed).
-- `KOC Message Job`: `channel` (Select zalo_personal/zalo_oa/zalo_zns/tiktok_im), `dedup_key` (Data, unique), `zns_template_id` (Data).
+- `KOC Message Job`: `channel` already exists (`Zalo`/`TikTok`): add options `Zalo OA`, `Zalo ZNS`; new `dedup_key` (Data, unique), `zns_template_id` (Data).
 - `KOC Zalo Relationship`: `is_blocked` (Check), `blocked_at` (Datetime).
 - New DocType `KOC ZNS Template`: template_id (unique), template_name, status (pending/approved/rejected/disabled), params_json, preview_text, unit_cost.
 - `KOC Deal Offer` `tiktok_*` fields (WS2 above) for the attached TikTok invite.

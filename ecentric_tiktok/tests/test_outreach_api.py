@@ -33,6 +33,7 @@ class FakeFrappe:
 
     def __init__(self, tables, fields, can_write=True, single=None):
         self.tables, self.fields, self.can_write, self.single = tables, fields, can_write, single or {}
+        self.options = {("KOC Message Job", "channel"): "Zalo\nTikTok\nZalo OA\nZalo ZNS"}
         self.inserted = []
         self.db = types.SimpleNamespace(exists=self._exists, get_value=self._get_value, commit=lambda: None,
                                         get_single_value=lambda dt, f: self.single.get(f))
@@ -44,7 +45,11 @@ class FakeFrappe:
         raise (exc or self.ValidationError)(msg)
 
     def get_meta(self, doctype):
-        return types.SimpleNamespace(has_field=lambda f: f in self.fields.get(doctype, ()))
+        opts = self.options
+
+        def get_field(f):
+            return types.SimpleNamespace(options=opts.get((doctype, f), ""))
+        return types.SimpleNamespace(has_field=lambda f: f in self.fields.get(doctype, ()), get_field=get_field)
 
     def get_list(self, doctype, filters=None, fields=None, limit_page_length=0, order_by=None):
         return [Row({f: r.get(f) for f in fields}) for r in self.tables.get(doctype, []) if _match(r, filters)]
@@ -72,7 +77,7 @@ class FakeFrappe:
         return Doc()
 
 
-SCHEMA = {"KOC Broadcast Campaign": ("send_mode", "channels_json", "request_id"),
+SCHEMA = {"KOC Broadcast Campaign": ("send_mode", "channels_json", "request_id", "sender_pool", "started_at"),
           "KOC Message Job": ("channel", "dedup_key", "broadcast", "campaign", "creator", "action", "status",
                               "source", "sender", "rendered_text"),
           "KOC Creator": ("tiktok_open_id",)}
@@ -124,7 +129,10 @@ class ApiTests(unittest.TestCase):
         res = api.wave_start("KCP-1", {"creators": ["C1", "C2"]}, p["plan_key"], "req-1", channels=CHANNELS)
         self.assertEqual(res["jobs_created"], 2)
         jobs = self.f.tables["KOC Message Job"]
-        self.assertEqual({(j["creator"], j["channel"]) for j in jobs}, {("C1", "tiktok_im"), ("C2", "zalo_personal")})
+        self.assertEqual({(j["creator"], j["channel"]) for j in jobs}, {("C1", "TikTok"), ("C2", "Zalo")})
+        wave = self.f.tables["KOC Broadcast Campaign"][0]
+        self.assertEqual(wave["status"], "Sending")                  # the Zalo lease only reads Sending waves
+        self.assertEqual(wave["sender_pool"], [{"sender": "Z1"}])
         self.assertEqual(next(j for j in jobs if j["creator"] == "C2")["sender"], "Z1")
         again = api.wave_start("KCP-1", {"creators": ["C1", "C2"]}, p["plan_key"], "req-1", channels=CHANNELS)
         self.assertTrue(again["repeat"])
@@ -133,6 +141,16 @@ class ApiTests(unittest.TestCase):
     def test_stale_plan_key_is_refused(self):
         with self.assertRaises(FakeFrappe.ValidationError):
             api.wave_start("KCP-1", {"creators": ["C1", "C2"]}, "stale", "req-2", channels=CHANNELS)
+        self.assertEqual(self.f.inserted, [])
+
+    def test_start_refused_when_channel_option_missing(self):
+        self.f.options = {("KOC Message Job", "channel"): "Zalo\nTikTok"}
+        ch = [{"channel": "zalo_oa", "templates": ["OA {ten_koc}"]}]
+        self.f.tables["KOC Creator"][0]["zalo_oa_uid"] = "oa-1"
+        p = api.wave_preview("KCP-1", {"creators": ["C1"]}, "ordered", ch)
+        with self.assertRaises(FakeFrappe.ValidationError) as cm:
+            api.wave_start("KCP-1", {"creators": ["C1"]}, p["plan_key"], "req-4", channels=ch)
+        self.assertIn("Zalo OA", str(cm.exception))
         self.assertEqual(self.f.inserted, [])
 
     def test_start_refused_until_schema_deployed(self):

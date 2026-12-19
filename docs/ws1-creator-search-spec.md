@@ -3,14 +3,13 @@
 **JTBD:** an Ops/BD user builds a shortlist of 20 VN creators for a brand in ≤ 5 minutes, without blacklisted
 creators, without duplicates in the CRM, and without burning the TikTok quota shared with Omisell.
 
-## Concept (one screen, three steps)
-1. **Filter** — quick presets + keyword, category, followers, GMV range, audience gender, "hide invited in 90 days" (on by default).
-2. **Pick** — 20 cards per search (followers, GMV in VND, views/video, audience). Cards already in the CRM show their
-   relationship status; system-blacklisted creators are removed before display. "Select all", "Load 20 more".
-3. **Save** — name a list → creators are created/updated in `KOC Creator` and added to a static `KOC Segment` list.
-   The list is the input for WS2 (invite ≤ 50 per batch). Saving twice adds nothing.
-
-Prototype (fixture data, no TikTok call): see PR description. UI is built for real in WS5 on these APIs.
+## Concept (reuse Ops Creator Hub `/ops/koc-creator-hub`, no new page)
+- Add a source tab **TikTok Marketplace** next to the existing creator table. Same table, row selection,
+  paging and bulk bar; the tab only swaps the filter row (keyword, category, followers, GMV, audience,
+  "hide invited in 90 days" on by default) and three columns (followers, views/video, audience).
+- Status column shows the CRM relationship when the creator already exists; system-blacklisted creators are removed.
+- **Add to List** (existing modal) saves the chosen creators to `KOC Creator` and adds them to the chosen static
+  `KOC Segment` list. CRM-only bulk actions are disabled on TikTok rows. The list is the input for WS2.
 
 ## TikTok endpoints (seller, VN, read-only through `TikTokClient`)
 | Use | Endpoint | Notes |
@@ -29,13 +28,13 @@ Quota: one search = at most **3 calls** (`SHORTLIST_MAX_CALLS`), usually 1. No b
 | `fetch_detail(client, open_id)` | normalized detail |
 | `detail_to_creator_fields(d, handle_norm)` | TikTok → `KOC Creator` fields, only values TikTok returned |
 | `api_filters`, `api_search`, `api_detail` | whitelisted, internal Ops roles (`_assert_internal_ops_user`) |
-| `api_save_shortlist(list_name, open_ids)` | POST only, Ops write roles; ≤ 50; card data from server cache (30 min), never from the browser |
+| `api_save_shortlist(segment_name, open_ids)` | POST only, Ops write roles; static KOC list only; ≤ 50; card data from server cache (30 min), never from the browser |
 
 ### Matching and ids
 - `creator_open_id` ≠ `creator_oecuid` (numeric TikTok user id used as the KOC Creator name). Match order:
   `tiktok_open_id` → `handle_norm`. New creator → name `TEMP-<handle_norm>` (same convention as inbox/verify flows),
-  `relationship_status = New`, `data_source = TikTok API`; existing KaloBoost/TAP creator → `data_source = Mixed`.
-- **Needs one Custom Field** (owner approval): `KOC Creator.tiktok_open_id` Data, unique, search_index.
+  `relationship_status = New`, `is_oecuid_verified = 0`, `data_source = TikTok API`; existing KaloBoost/TAP creator → `data_source = Mixed`.
+- **Needs one field** (owner approved 2026-12-19): `KOC Creator.tiktok_open_id` Data, unique, search_index, added in CRM `tools/build_schema.py`.
   WS2 (invite) and WS3 (IM) read the same field.
 
 ### Field mapping (search card / detail → KOC Creator)

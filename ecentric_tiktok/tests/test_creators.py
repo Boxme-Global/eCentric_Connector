@@ -247,6 +247,7 @@ class UpsertTests(unittest.TestCase):
         doc = self.store[name]
         self.assertEqual(doc["tiktok_open_id"], "FAKEOPENID001AAAA")
         self.assertEqual(doc["data_source"], "TikTok API")
+        self.assertEqual(doc["is_oecuid_verified"], 0)
         name2, created2 = cr.upsert_creator(self.card, now="2026-12-19 12:00:00")
         self.assertEqual((name2, created2), (name, False))
         self.assertEqual(len(self.store), 1)

@@ -458,48 +458,44 @@ def upsert_creator(card, now=None):
         doc.save()
         return name, False
     temp_id = ("TEMP-" + handle_norm)[:140]
-    doc = frappe.get_doc(dict(doctype="KOC Creator", creator_oecuid=temp_id, data_source="TikTok API",
-                              relationship_status="New", **fields))
+    doc = frappe.get_doc(dict(doctype="KOC Creator", creator_oecuid=temp_id, is_oecuid_verified=0,
+                              data_source="TikTok API", relationship_status="New", **fields))
     doc.insert()
     return doc.name, True
 
 
 @frappe.whitelist(methods=["POST"])
-def api_save_shortlist(list_name, open_ids):
-    """Save chosen creators (from this user's last searches) as KOC Creators and as a static KOC List.
-    Card data is read from the server cache, never from the browser. Idempotent: saving twice adds nothing."""
+def api_save_shortlist(segment_name, open_ids):
+    """Creator Hub "Add to List" for TikTok rows: upsert the chosen creators (from this user's last searches)
+    into KOC Creator, then add them to an existing static list via add_list_members. Card data is read from
+    the server cache, never from the browser. Idempotent: saving twice adds nothing."""
     from ecentric_tiktok.audiences.api import _assert_ops_write_user, add_list_members
     from ecentric_tiktok.audiences.normalize import normalize_handle
     user = _assert_ops_write_user()
-    ids = [str(x) for x in _parse(open_ids, []) if x]
-    ids = list(dict.fromkeys(ids))
-    list_name = (list_name or "").strip()
-    if not list_name:
-        frappe.throw(frappe._("Please name the list."))
+    ids = list(dict.fromkeys(str(x) for x in (_parse(open_ids, []) or []) if x))
+    if not segment_name:
+        frappe.throw(frappe._("Select or enter a Static List name."))
     if not ids:
-        frappe.throw(frappe._("Pick at least one creator."))
+        frappe.throw(frappe._("Please select at least 1 Creator."))
     if len(ids) > SAVE_MAX:
         frappe.throw(frappe._("You can save at most {0} creators at a time.").format(SAVE_MAX))
+    seg = frappe.get_doc("KOC Segment", segment_name)
+    if seg.get("audience_mode") != "List" or (seg.get("entity_type") or "KOC") != "KOC":
+        frappe.throw(frappe._("Members can only be manually added to a Static List, not a Dynamic Segment."))
     cache = frappe.cache()
-    cards, expired = [], []
+    cards, expired = [], 0
     for oid in ids:
         raw = cache.get_value(f"ws1:card:{user}:{oid}")
-        (cards.append(json.loads(raw)) if raw else expired.append(oid))
+        if raw:
+            cards.append(json.loads(raw))
+        else:
+            expired += 1
     if expired:
-        frappe.throw(frappe._("{0} creators are from an old search. Search again, then save.").format(len(expired)))
-    handles, created = [], 0
+        frappe.throw(frappe._("{0} creators are from an old search. Search again, then save.").format(expired))
+    created = 0
     for c in cards:
         _name, is_new = upsert_creator(c)
         created += 1 if is_new else 0
-        handles.append("@" + normalize_handle(c["username"]))
-    seg = frappe.db.get_value("KOC Segment", {"segment_name": list_name, "audience_mode": "List",
-                                              "entity_type": "KOC"}, "name")
-    if not seg:
-        seg_doc = frappe.get_doc({"doctype": "KOC Segment", "segment_name": list_name, "segment_type": "AI Curated List",
-                                  "status": "Draft", "audience_mode": "List", "entity_type": "KOC"})
-        seg_doc.insert()
-        seg = seg_doc.name
-    res = add_list_members(seg, handles, source="import")
-    frappe.db.commit()
-    return {"list": seg, "created_creators": created, "updated_creators": len(cards) - created,
+    res = add_list_members(seg.name, ["@" + normalize_handle(c["username"]) for c in cards], source="import")
+    return {"created_creators": created, "updated_creators": len(cards) - created,
             "added": res["added"], "duplicates": res["duplicates"], "total": res["total"]}

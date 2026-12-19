@@ -26,7 +26,9 @@ Replaces the daily stub `gateway.sync_orders_4_realms` in the 04:00 cron. Calls 
 1 order page + 4 sample pages ≈ 5 requests (client spaces them 1/s, shared with Omisell quota).
 Guards: skip when `KOC Settings.mock_mode = 1` or the new field is missing; Redis lock so runs never overlap;
 on 429 the run stops, rows already written stay (idempotent), the order cursor is **not** advanced.
-Last run report → `frappe.db.get_default("ecentric_tiktok_ws4_last_run")`.
+Read-side contract (for WS5 `last_sync_at`), both in DefaultValue (`parent = "__default"`):
+- `ecentric_tiktok_ws4_orders_synced_to`: ISO-8601 UTC time of the last run that read every order page = **last_sync_at**.
+- `ecentric_tiktok_ws4_last_run`: JSON of the last run, incl. `finished_at` (UTC), `ok`, `orders`/`samples` counts or `error`.
 
 ## Mapping — KOC Affiliate Order Item (one row per order × SKU)
 - `name` = `KORD-{order_id}-{sku_id}` (existing autoname), `winning_realm` = `TSP_SELLER`, `sources_seen` merged.

@@ -349,6 +349,8 @@ def poll(deep=False):
         frappe.log_error(title="WS4 TikTok sync", message=str(exc))
     finally:
         lock.release()
+    report["finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    report["ok"] = "error" not in report
     frappe.db.set_default(LAST_RUN_KEY, json.dumps(report, default=str)[:2000])
     frappe.db.commit()
     return report

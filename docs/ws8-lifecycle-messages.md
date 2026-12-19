@@ -1,6 +1,6 @@
 # WS8 — Lifecycle messages (Zalo personal → ZNS) — spec
 
-Status: draft for owner review. Prototype of the settings tab is reviewed separately.
+Status: backend built in 0.3.8 (owner approved the prototype 2026-12-19). Off until `enabled` is saved from the Settings page.
 
 ## Job to be done
 
@@ -121,3 +121,23 @@ body to be confirmed against the docs before build. Until then, register in the 
 - Exact template-list endpoint and the full ZBS error table (docs pages not read yet).
 - Which nick sends lifecycle messages when a KOC is friend of several nicks (default: the most recent contact).
 - "Delivered" status from the webhook: later.
+
+## Built in 0.3.8 (what differs from the plan above)
+
+- Producer: `messaging/lifecycle.py` `emit_lifecycle_events` (cron `*/5`). Jobs are plain `KOC Message Job` rows
+  with `dedup_key = KMJ:LC:<member>:<EVENT>[:<extra>]` and no broadcast. Zalo personal jobs are leased by the
+  Deplao bridge as direct sends; ZNS jobs are sent by `outreach.dispatch.dispatch_waiting`, which now also takes
+  `KMJ:LC:` jobs without a wave (shared send window). No new DocType and no schema change.
+- Config: site default `koc_lifecycle_cfg` (JSON) written by `messaging.lifecycle_api.lifecycle_save`, which
+  validates: >=3 texts per enabled Zalo personal step, known placeholders, existing ZNS template. The cursor
+  starts at `enabled_from` (set on the first save with `enabled=true`).
+- REGISTERED fires on stage `Brand Reviewing` (assumption: the portal puts a self-registered KOC there);
+  override with `cfg.stage_map`. DUE_SOON / OVERDUE fire once per deadline.
+- `cfg.only_creators` (list of KOC Creator names) limits the producer to test KOCs; empty = everyone.
+- ZNS: `tracking_id` is letters and digits only; error -133 (night block) retries, other codes are final;
+  quota from the response is kept (`koc_zns_quota`). Other Zalo error codes are not mapped yet.
+- ZNS templates stay in `KOC ZNS Template`; Ops registers the template ID, parameters and sets the status after
+  Zalo approves it (`zns_template_save`). No call to Zalo's template-management API yet (endpoint unverified).
+- "Mời tham gia" is not part of this build: waves keep their own templates.
+- Ops page API (`messaging/lifecycle_api.py`): `lifecycle_get`, `lifecycle_save`, `channels`, `channel_toggle`,
+  `zns_template_save`, `lifecycle_test` (only `cfg.test_creators`).

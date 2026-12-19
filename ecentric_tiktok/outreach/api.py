@@ -51,9 +51,13 @@ def _has(doctype, field):
     return frappe.get_meta(doctype).has_field(field)
 
 
-def _missing_schema():
+def _missing_schema(channels_used=()):
     missing = [f"{WAVE}.{f}" for f in WAVE_FIELDS if not _has(WAVE, f)]
     missing += [f"{JOB}.{f}" for f in JOB_FIELDS if not _has(JOB, f)]
+    field = frappe.get_meta(JOB).get_field("channel") if _has(JOB, "channel") else None
+    options = set(((field and field.options) or "").split("\n"))
+    missing += [f"{JOB}.channel option {P.JOB_CHANNEL_LABEL[c]}" for c in channels_used
+                if P.JOB_CHANNEL_LABEL[c] not in options]
     return missing
 
 
@@ -175,9 +179,6 @@ def wave_preview(campaign, source, send_mode="ordered", channels=None, tiktok_in
 def wave_start(campaign, source, plan_key, request_id, send_mode="ordered", channels=None, tiktok_invite=None,
                include_consider=None, exclude=None, values=None, title=None):
     _require_ops(campaign)
-    missing = _missing_schema()
-    if missing:
-        frappe.throw(_("Outreach schema not deployed yet: {0}").format(", ".join(missing)))
     if not request_id:
         frappe.throw(_("request_id is required"))
     existing = frappe.get_list(WAVE, filters={"campaign": campaign, "request_id": request_id},
@@ -189,9 +190,16 @@ def wave_start(campaign, source, plan_key, request_id, send_mode="ordered", chan
         frappe.throw(_("The KOC list or channels changed since the review. Review again before sending."))
     if not plan["groups"]["send"]:
         frappe.throw(_("Nobody to send to"))
+    missing = _missing_schema([c for c, n in plan["by_channel_planned"].items() if n])
+    if missing:
+        frappe.throw(_("Outreach schema not deployed yet: {0}").format(", ".join(missing)))
+    senders = sorted({r["sender"] for r in plan["groups"]["send"] if P.ZALO_PERSONAL in r["channel"] and r["sender"]})
     wave = frappe.get_doc({
         "doctype": WAVE, "title": title or _("Outreach wave"), "campaign": campaign,
-        "channel": "Multi-Channel Policy", "status": "Queued", "send_mode": send_mode,
+        "channel": "Multi-Channel Policy", "send_mode": send_mode,
+        # Sending + started_at: the Deplao lease only takes Zalo jobs of waves in Sending (decision #21).
+        "status": "Sending", "started_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "sender_pool": [{"sender": s} for s in senders],
         "channels_json": json.dumps(plan["channels"], ensure_ascii=False),
         "request_id": request_id, "total_targets": plan["counts"]["send"],
     }).insert()

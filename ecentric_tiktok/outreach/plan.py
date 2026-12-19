@@ -15,6 +15,9 @@ ZALO_ZNS = "zalo_zns"
 TIKTOK_IM = "tiktok_im"
 CHANNELS = (ZALO_PERSONAL, ZALO_OA, ZALO_ZNS, TIKTOK_IM)
 DEFAULT_ORDER = list(CHANNELS)
+# KOC Message Job.channel options on the live site (decision #21 uses "Zalo" and "TikTok").
+JOB_CHANNEL_LABEL = {ZALO_PERSONAL: "Zalo", ZALO_OA: "Zalo OA", ZALO_ZNS: "Zalo ZNS", TIKTOK_IM: "TikTok"}
+LABEL_TO_CHANNEL = {v: k for k, v in JOB_CHANNEL_LABEL.items()}
 SEND_MODES = ("ordered", "all")
 MIN_ZALO_TEMPLATES = 3
 MAX_TEXT = 2000
@@ -256,7 +259,7 @@ def job_rows(plan, wave):
             msg = r["messages"][c]
             out.append({
                 "doctype": "KOC Message Job", "broadcast": wave, "campaign": plan["campaign"],
-                "creator": r["creator_key"], "channel": c, "action": "Message",
+                "creator": r["creator_key"], "channel": JOB_CHANNEL_LABEL[c], "action": "Message",
                 "status": "Queued" if c == ZALO_PERSONAL else "Waiting Channel",
                 "source": "Campaign", "dedup_key": f"KMJ:{wave}:{r['creator_key']}:{c}",
                 "sender": r["zalo_personal"]["sender"] if c == ZALO_PERSONAL else None,

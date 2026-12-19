@@ -5,6 +5,7 @@ before they accepted; a KOC never counts twice in the funnel.
 """
 
 SENT = "Sent"
+LABEL_TO_CHANNEL = {"Zalo": "zalo_personal", "Zalo OA": "zalo_oa", "Zalo ZNS": "zalo_zns", "TikTok": "tiktok_im"}
 
 
 def wave_report(targets, jobs, accepted=(), samples=(), posted=(), orders=(), unit_cost=None, last_sync_at=None):
@@ -15,7 +16,9 @@ def wave_report(targets, jobs, accepted=(), samples=(), posted=(), orders=(), un
     accepted, samples, posted = set(accepted) & targets, set(samples) & targets, set(posted) & targets
     first, sent_by_ch, replied_by_ch, replied = {}, {}, {}, set()
     for j in sorted(jobs, key=lambda j: str(j.get("sent_at") or "")):
-        c, ch = j.get("creator"), j.get("channel") or "unknown"
+        c = j.get("creator")
+        raw = j.get("channel") or "Zalo"  # jobs created before the channel field default to Zalo
+        ch = LABEL_TO_CHANNEL.get(raw, raw)
         if c not in targets or j.get("status") != SENT:
             continue
         sent_by_ch.setdefault(ch, set()).add(c)

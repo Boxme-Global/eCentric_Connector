@@ -93,7 +93,8 @@ def _dispatch_via_default_adapter(route, item, creator_channels):
     cr = creator_channels or {}
     body = item.get("payload_json") or item.get("event_type") or ""
     if code == "TIKTOK_IM":
-        return send_tiktok_affiliate_message(cr.get("tiktok_im_uid"), item.get("event_type"), body)
+        return send_tiktok_affiliate_message(cr.get("tiktok_im_uid"), item.get("event_type"), body,
+                                             creator_open_id=cr.get("tiktok_open_id") or "")
     if code in ("ZALO_OA", "ZALO_ZNS"):
         return send_zalo_message(cr.get("zalo_oa_uid") or cr.get("zalo_personal_uid"), code, item.get("event_type"), body)
     return send_email_portal_notice(item.get("creator"), item.get("event_type"), body)
@@ -150,6 +151,7 @@ def process_outbox_item(
         "channel": route["outbox_channel"],
         "channel_zone": route["channel_zone"],
         "sent_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "provider_message_id": (res or {}).get("provider_message_id", ""),
     }
 
 
@@ -220,16 +222,22 @@ def dispatch_outbox_cycle():
         limit=100,
     )
     sent = 0
+    creator_fields = ["tiktok_im_uid", "zalo_oa_uid", "zalo_personal_uid", "fb_psid"]
+    if frappe.get_meta("KOC Creator").has_field("tiktok_open_id"):
+        creator_fields.append("tiktok_open_id")
+    has_msg_id = frappe.get_meta("KOC Message Outbox").has_field("provider_message_id")
     for item in queued:
         cur_stage = frappe.db.get_value("KOC Campaign Member", item.get("campaign_member"), "stage") or ""
         policy = frappe.db.get_value("KOC Campaign", item.get("campaign"), "notification_policy_json") or ""
-        cr = frappe.db.get_value("KOC Creator", item.get("creator"), ["tiktok_im_uid", "zalo_oa_uid", "zalo_personal_uid", "fb_psid"], as_dict=True) or {}
+        cr = frappe.db.get_value("KOC Creator", item.get("creator"), creator_fields, as_dict=True) or {}
         res = process_outbox_item(item, cur_stage, now_dt, configs, campaign_policy=policy, creator_channels=cr)
         frappe.db.set_value("KOC Message Outbox", item["name"], "status", res["status"])
         if res.get("channel"):
             frappe.db.set_value("KOC Message Outbox", item["name"], "channel", res["channel"])
         if res.get("sent_at"):
             frappe.db.set_value("KOC Message Outbox", item["name"], "sent_at", res["sent_at"])
+            if res.get("provider_message_id") and has_msg_id:
+                frappe.db.set_value("KOC Message Outbox", item["name"], "provider_message_id", res["provider_message_id"])
             sent += 1
         if "retry_count" in res:
             frappe.db.set_value("KOC Message Outbox", item["name"], "retry_count", res["retry_count"])

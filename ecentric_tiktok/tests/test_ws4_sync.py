@@ -61,6 +61,17 @@ class Ws4SyncTests(unittest.TestCase):
         self.assertEqual((r["settle_status"], r["creator_commission_amt"], r["returned_qty"]), ("Refunded Cancelled", 0, 1))
         self.assertEqual(rows["KORD-580000000000000001-1729600000000000001"]["order_created_at"], "2025-12-18 11:00:00")
 
+    def test_content_type_mapped_and_unknown_is_none(self):
+        order = load("run1.json")["orders"][0]["orders"][0]
+        self.assertEqual({r["content_type"] for r in sync.map_order(order)}, {"VIDEO"})
+        self.assertIsNone(sync.content_type({"content_type": "weird"}))
+        self.assertEqual(sync.content_type({"content_type": "live"}), "LIVE")
+        self.assertIsNone(sync.content_type({}))
+
+    def test_missing_schema_field_does_not_cause_updates(self):
+        existing = {"name": "x", "settle_status": "Ordered"}  # no content_type key = field not in DocType yet
+        self.assertEqual(sync._changes(existing, {"settle_status": "Ordered", "content_type": "VIDEO"}), {})
+
     def test_sample_status_mapping(self):
         self.assertEqual(sync.sample_status("PENDING"), "To Review")
         self.assertEqual(sync.sample_status("CONTENT_PENDING", "SUCCEED"), "Completed")

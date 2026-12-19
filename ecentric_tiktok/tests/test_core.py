@@ -14,7 +14,7 @@ from ecentric_tiktok.tiktok.gateway import (  # noqa: E402
     sign_request,
     to_basis_points,
 )
-from ecentric_tiktok.tiktok.token_vault import refresh_vault_token  # noqa: E402
+from ecentric_tiktok.tiktok.token_vault import RefreshDisabled, refresh_vault_token  # noqa: E402
 from ecentric_tiktok.tiktok.webhook import verify_webhook_signature  # noqa: E402
 from ecentric_tiktok.utils.cost_guard import (  # noqa: E402
     FORBIDDEN_BRAND_FIELDS,
@@ -171,11 +171,20 @@ class EcentricTikTokCoreTests(unittest.TestCase):
                 "expires_at": "2026-12-20 00:00:00",
             },
             cache=cache,
+            allow=True,
         )
         self.assertTrue(vault.saved)
         self.assertEqual(vault.access_token_enc, "new_acc")
         self.assertEqual(cache.locks["tt_refresh:TTV-APP1-TAP-SHOP1"]["acquired"], 1)
         self.assertEqual(cache.locks["tt_refresh:TTV-APP1-TAP-SHOP1"]["released"], 1)
+
+    def test_token_refresh_is_off_by_default(self):
+        vault = FakeVaultDoc()
+        called = []
+        with self.assertRaises(RefreshDisabled):
+            refresh_vault_token(vault, lambda *a: called.append(a), cache=FakeCache())
+        self.assertEqual(called, [])
+        self.assertFalse(vault.saved)
 
     def test_parse_video_import_rows(self):
         parsed = parse_video_import_rows([

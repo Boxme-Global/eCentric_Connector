@@ -5,6 +5,8 @@ dependency and are unit-tested with fixtures. The whitelisted api_* functions ar
 All TikTok calls go through TikTokClient (read-only, shared-quota limiter); nothing here writes to TikTok.
 """
 import json
+import os
+import time
 
 import frappe
 
@@ -328,12 +330,38 @@ def _client():
 
 BUSY_KEY = "ws1:tts_busy"
 BUSY_SECONDS = 60
+GAP_KEY = "ws1:tts_gap_until"
+DEFAULT_GAP = 120
+MAX_GAP = 900
+
+
+def search_gap_seconds():
+    """Minimum spacing between marketplace searches, shared by every worker (site config tiktok_search_gap, 0-900 s).
+    The creator search shares its quota with Omisell and answered 429 when called twice within ~1-2 minutes."""
+    from ecentric_tiktok.tiktok.client import _site_conf
+    raw = os.environ.get("TIKTOK_SEARCH_GAP") or _site_conf("tiktok_search_gap")
+    try:
+        val = int(float(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_GAP
+    return val if 0 <= val <= MAX_GAP else DEFAULT_GAP
 
 
 def _assert_not_busy():
-    """After a 429, refuse new searches for a minute instead of spending more of the quota shared with Omisell."""
-    if frappe.cache().get_value(BUSY_KEY):
+    """After a 429, refuse new searches for a minute; after any search, keep the configured gap."""
+    cache = frappe.cache()
+    if cache.get_value(BUSY_KEY):
         frappe.throw(frappe._("TikTok is busy right now. Please try again in a minute."))
+    until = cache.get_value(GAP_KEY)
+    wait = int(float(until) - time.time()) + 1 if until else 0
+    if wait > 0:
+        frappe.throw(frappe._("TikTok searches are spaced out to protect the shared quota. Try again in {0} seconds.").format(wait))
+
+
+def _mark_searched():
+    gap = search_gap_seconds()
+    if gap:
+        frappe.cache().set_value(GAP_KEY, time.time() + gap, expires_in_sec=gap)
 
 
 def _raise_friendly(exc):
@@ -438,6 +466,7 @@ def api_search(criteria=None, page_token=None, search_key=None):
             res = collect_shortlist(client, body, 20, _exclude_blacklisted)
     except Exception as exc:  # noqa: BLE001
         _raise_friendly(exc)
+    _mark_searched()
     cache = frappe.cache()
     for c in res["creators"]:
         cache.set_value(f"ws1:card:{user}:{c['open_id']}", json.dumps(c), expires_in_sec=SEARCH_CACHE_TTL)

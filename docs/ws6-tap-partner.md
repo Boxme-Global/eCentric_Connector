@@ -25,12 +25,15 @@ APIs at all, and even outside the tool a seller token is rejected. The app havin
    or the TAP onboarding page). Unknown today.
 2. That TAP account **authorizes an eCentric app** with the affiliate_partner package → auth code →
    token (exchange at `auth.tiktok-shops.com`, blocked in this container; WS0b).
-3. **Blocker:** the Creator ScaleUp app redirects to the Omisell server and that
-   must not change. A partner auth code on that app lands at Omisell. Options:
-   - **A (decided by owner 2026-12-19):** use an eCentric-only app (e.g. eCentric Atlas) whose
-     redirect eCentric controls; add the affiliate_partner package there if missing.
-   - **B:** keep Creator ScaleUp and ask the Omisell team to receive the partner code and hand
-     over the token for the eCentric TAP account only.
+3. **Status (2026-12-19, read in Partner Center):** the eCentric TAP account (VN) already authorized
+   the Creator ScaleUp app on 2026-11-25 (valid one year). Its redirect is the Omisell server, so the
+   TAP token is held by Omisell. **Owner decision:** keep Creator ScaleUp; clients authorize once and the
+   token is shared with the store-operations system. eCentric gets the TAP token from Omisell and never
+   refreshes it (Omisell owns refresh).
+   - Handover shape: Omisell exposes a read-only, key-protected internal endpoint that returns the
+     *current* access token for the TAP client (`user_type=3`). eCentric fetches it before each batch,
+     never stores it longer than one run. A one-time copied token would go stale after Omisell refreshes.
+   - Quota stays shared with Omisell (429 `36009002`): TAP sync runs at most every 30 min, 1 req/s.
 4. With a partner token: call `category_assets` once → store `category_asset_cipher` per VN
    category → all TAP calls work.
 
@@ -49,7 +52,7 @@ Read-only in phase 1 (campaign create/edit/publish/review and link generation st
   **partner token**. Needed change in WS0 (PR #3), small: `from_env(token_env="TIKTOK_SANDBOX_ACCESS_TOKEN",
   shop_cipher_env="TIKTOK_SANDBOX_SHOP_CIPHER")`, so TAP calls
   `from_env(token_env="TIKTOK_PARTNER_ACCESS_TOKEN", shop_cipher_env=None)`.
-- New env var `TIKTOK_PARTNER_ACCESS_TOKEN` (never committed, never logged). No refresh in code.
+- Token source: Omisell endpoint above; `TIKTOK_PARTNER_ACCESS_TOKEN` env only for manual checks (never committed, never logged). No refresh in code.
 - Version: `TIKTOK_API_VERSION_AFFILIATE_PARTNER` (default `202405`; orders `202603`).
 
 ### Functions (`ecentric_tiktok/affiliate/tap.py`)

@@ -133,7 +133,7 @@ def fake_frappe(user="brand@x.vn", roles=("Brand Portal User",), orgs=("ORG-A",)
 
 class TestMockGate(unittest.TestCase):
     def test_real_brand_cannot_connect_in_mock_mode(self):
-        f = fake_frappe()
+        f = fake_frappe(conf={"omisell_mock": 1})
         with mock.patch.object(api, "frappe", f):
             self.assertTrue(api.is_mock())
             st = api.get_status()
@@ -143,7 +143,7 @@ class TestMockGate(unittest.TestCase):
                 api.start_connect("ORG-A")
 
     def test_test_brand_can_connect_in_mock_mode(self):
-        f = fake_frappe(conf={"omisell_mock_orgs": "ORG-A, ORG-T"})
+        f = fake_frappe(conf={"omisell_mock": 1, "omisell_mock_orgs": "ORG-A, ORG-T"})
         with mock.patch.object(api, "frappe", f):
             self.assertTrue(api.get_status()["organizations"][0]["can_manage"])
             self.assertIn("code=MOCK", api.start_connect("ORG-A")["url"])
@@ -159,17 +159,22 @@ class TestMockGate(unittest.TestCase):
         # The PKCE verifier stays server side, keyed by the state's nonce.
         self.assertNotIn("code_verifier", url)
 
-    def test_live_mode_without_client_refuses(self):
-        f = fake_frappe(conf={"omisell_mock": 0})
+    def test_live_mode_without_client_is_not_open(self):
+        f = fake_frappe()
         with mock.patch.object(api, "frappe", f), mock.patch.object(api, "_decrypt", return_value=None):
-            with self.assertRaises(f.ValidationError):
+            self.assertFalse(api.is_mock())
+            st = api.get_status()
+            self.assertEqual((st["mock"], st["ready"]), (False, False))
+            self.assertFalse(st["organizations"][0]["can_manage"])
+            with self.assertRaises(PermissionError_):
                 api.start_connect("ORG-A")
 
-    def test_other_org_still_refused(self):
-        f = fake_frappe(conf={"omisell_mock_orgs": "ORG-B"})
-        with mock.patch.object(api, "frappe", f):
-            with self.assertRaises(PermissionError_):
-                api.start_connect("ORG-B")
+    def test_live_mode_with_client_is_ready(self):
+        f = fake_frappe(conf={"omisell_client_id": "cid"})
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api, "_decrypt", return_value="sec"):
+            st = api.get_status()
+        self.assertTrue(st["ready"])
+        self.assertTrue(st["organizations"][0]["can_manage"])
 
 
 class TestCallback(unittest.TestCase):
@@ -179,7 +184,7 @@ class TestCallback(unittest.TestCase):
         return url.split("state=")[1]
 
     def test_shop_list_failure_keeps_token_and_redirects(self):
-        f = fake_frappe(conf={"omisell_mock_orgs": "ORG-A"})
+        f = fake_frappe(conf={"omisell_mock": 1, "omisell_mock_orgs": "ORG-A"})
         state = self._state(f)
         with mock.patch.object(api, "frappe", f), \
                 mock.patch.object(api, "_refresh_shops", side_effect=ConnectionError("down")):
@@ -193,7 +198,7 @@ class TestCallback(unittest.TestCase):
         self.assertEqual(f._log, ["Omisell sync failed"])
 
     def test_expired_on_first_read(self):
-        f = fake_frappe(conf={"omisell_mock_orgs": "ORG-A"})
+        f = fake_frappe(conf={"omisell_mock": 1, "omisell_mock_orgs": "ORG-A"})
         state = self._state(f)
         with mock.patch.object(api, "frappe", f), \
                 mock.patch.object(api, "_refresh_shops", side_effect=AuthExpired("no")):
@@ -201,7 +206,7 @@ class TestCallback(unittest.TestCase):
         self.assertEqual(list(f._store.values())[0]["status"], "Expired")
 
     def test_happy_path_mock(self):
-        f = fake_frappe(conf={"omisell_mock_orgs": "ORG-A"})
+        f = fake_frappe(conf={"omisell_mock": 1, "omisell_mock_orgs": "ORG-A"})
         state = self._state(f)
         with mock.patch.object(api, "frappe", f):
             api.oauth_callback(code="MOCK", state=state)

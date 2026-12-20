@@ -31,6 +31,10 @@ Boxme `mcp-seller.boxme.asia`; only Omisell is wired to a page so far).
    `Error` (logged) and the run moves on.
 6. `disconnect` clears the tokens and the shop mapping; synced figures stay.
 
+Until the client is registered (`get_status.ready` = false) no brand can connect; the portal shows
+that the connection is waiting for Omisell. Omisell's registration answers `redirect host not
+allowed` until our callback host is on their allow-list.
+
 ## Access
 
 | Who | See | Change |
@@ -42,8 +46,8 @@ Boxme `mcp-seller.boxme.asia`; only Omisell is wired to a page so far).
 
 | Key | Meaning |
 | --- | --- |
-| `omisell_mock` | `1` (default): no call to Omisell, fixtures only. Set `0` to go live |
-| `omisell_mock_orgs` | while mock is on, only these CRM Organizations (comma-separated test brands) may connect |
+| `omisell_mock` | `0` (default): live. `1`: no call to Omisell, fixtures only (test brands in `omisell_mock_orgs`) |
+| `omisell_mock_orgs` | while `omisell_mock` is 1, only these CRM Organizations (comma-separated test brands) may connect |
 | `omisell_client_id`, `omisell_client_secret` | optional override of the registered client |
 
 Callback to register: `https://<site>/api/method/ecentric_tiktok.omisell.api.oauth_callback`.

@@ -147,3 +147,15 @@ class ZnsAdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ZaloPersonalStateTests(unittest.TestCase):
+    def test_states(self):
+        from ecentric_tiktok.messaging.lifecycle_api import zalo_personal_state as st
+        on = {"is_active": 1, "health": "Online", "last_heartbeat_at": "2026-12-19 09:59:30"}
+        stale = dict(on, last_heartbeat_at="2026-12-19 09:40:00")
+        self.assertEqual(st([], NOW)[0], "no_nick")
+        self.assertEqual(st([dict(on, is_active=0)], NOW)[0], "all_off")
+        self.assertEqual(st([stale, dict(on, health="Disconnected")], NOW)[0], "bridge_down")
+        self.assertEqual(st([on, stale], NOW), ("partial", 2, 1))
+        self.assertEqual(st([on, dict(on, is_active=0)], NOW), ("ready", 1, 1))

@@ -73,6 +73,38 @@ def zns_template_save(template_id, name, status="pending", params=None, preview_
     return {"saved": template_id}
 
 
+STALE_SECONDS = 180  # the eCentric Inbox bridge sends a heartbeat every 30 s
+ZALO_STATE_TEXT = {"ready": "Sẵn sàng", "partial": "Một phần nick sẵn sàng", "no_nick": "Chưa có nick",
+                   "all_off": "Chờ bật nick", "bridge_down": "Không máy nào gửi tín hiệu"}
+
+
+def zalo_personal_state(senders, now):
+    """Status of the Zalo personal channel from KOC Sender Account rows (same rule as CRM koc_ops_zalo_senders).
+    ready: every turned-on nick is Online with a heartbeat in the last 3 minutes; partial: some are;
+    no_nick: the bridge never reported a nick; all_off: nicks reported but none turned on (new nicks arrive off);
+    bridge_down: turned-on nicks exist but none is Online with a fresh heartbeat. Returns (state, active, active_ok)."""
+    def fresh(s):
+        hb = s.get("last_heartbeat_at")
+        if not hb:
+            return False
+        if isinstance(hb, str):
+            hb = dt.datetime.fromisoformat(hb[:19])
+        return (now - hb).total_seconds() <= STALE_SECONDS
+    active = [s for s in senders if s.get("is_active")]
+    ok = [s for s in active if s.get("health") == "Online" and fresh(s)]
+    if not senders:
+        state = "no_nick"
+    elif not active:
+        state = "all_off"
+    elif not ok:
+        state = "bridge_down"
+    elif len(ok) < len(active):
+        state = "partial"
+    else:
+        state = "ready"
+    return state, len(active), len(ok)
+
+
 def _last_error(channel_label):
     rows = frappe.get_all(L.JOB, filters={"channel": channel_label, "status": ["in", ["Failed", "Unknown"]]},
                           fields=["error_code", "modified"], order_by="modified desc", limit_page_length=1)
@@ -88,8 +120,8 @@ def channels():
     mock = bool(_single("mock_mode"))
     tpl = L.template_map()
     approved = sum(1 for t in tpl.values() if t["status"] == "approved")
-    senders = frappe.get_all("KOC Sender Account", filters={"is_active": 1}, fields=["name", "health"],
-                             limit_page_length=0)
+    senders = frappe.get_all("KOC Sender Account", filters={"channel": "Zalo Personal"},
+                             fields=["name", "health", "is_active", "last_heartbeat_at"], limit_page_length=0)
     friends = frappe.db.count("KOC Zalo Relationship", {"is_friend": 1})
     quota = L._json(frappe.db.get_default("koc_zns_quota"), {})
     zerr = _last_error("Zalo ZNS")
@@ -103,9 +135,10 @@ def channels():
             continue
         st, summary, info = "ready", "", []
         if code == "ZALO_PERSONAL":
-            st = "ready" if senders else "error"
-            summary = f"{len(senders)} nick · {friends} KOC là bạn"
-            info = [["Nick kết nối", str(len(senders))], ["KOC là bạn", str(friends)]]
+            st, n_on, n_ok = zalo_personal_state(senders, frappe.utils.now_datetime())
+            summary = f"{n_ok}/{n_on} nick sẵn sàng · {friends} KOC là bạn" if n_on else ZALO_STATE_TEXT[st]
+            info = [["Tình trạng", ZALO_STATE_TEXT[st]], ["Nick báo về", str(len(senders))],
+                    ["Nick đang bật", str(n_on)], ["KOC là bạn", str(friends)]]
         elif code == "ZALO_ZNS":
             st = "error" if not token or zerr[0] else ("mock" if mock else "ready")
             summary = ("Chưa có token OA" if not token else

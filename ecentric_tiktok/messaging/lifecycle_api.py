@@ -120,27 +120,110 @@ def zalo_personal_state(senders, now, window_open=True):
     return state, len(active), len(ok)
 
 
-def _last_error(channel_label):
+ERROR_WINDOW_HOURS = 72  # an older failure, or one followed by a Sent job, no longer marks the channel as broken
+TIKTOK_CRED_KEYS = ("TIKTOK_APP_KEY", "TIKTOK_APP_SECRET", "TIKTOK_SANDBOX_ACCESS_TOKEN")
+ZNS_QUOTA_URL = "https://business.openapi.zalo.me/message/quota"
+CHECK_KEY = "koc_channel_check"
+
+
+def _parse(v):
+    if not v:
+        return None
+    return v if isinstance(v, dt.datetime) else dt.datetime.fromisoformat(str(v)[:19])
+
+
+def error_is_current(err_at, last_sent_at, now, hours=ERROR_WINDOW_HOURS):
+    """A failed job marks its channel as Error only while it is recent and no job was sent after it."""
+    err_at, last_sent_at = _parse(err_at), _parse(last_sent_at)
+    if not err_at or (now - err_at).total_seconds() > hours * 3600:
+        return False
+    return not (last_sent_at and last_sent_at > err_at)
+
+
+def zns_state(token, mock, approved, err_current):
+    """(status, checklist) of Zalo ZNS. checklist: [[label, ok, hint]]."""
+    needs = [["Access token Zalo OA (site config)", bool(token), "zalo_oa_access_token"],
+             ["Ít nhất 1 mẫu ZNS đã duyệt", approved > 0, "Tin nhắn → Đăng ký mẫu ZNS"],
+             ["Gửi thật (tắt chế độ thử)", not mock, "KOC Settings → mock_mode = 0"]]
+    if not token:
+        return "setup", needs
+    if err_current:
+        return "error", needs
+    if mock:
+        return "mock", needs
+    return ("ready" if approved else "setup"), needs
+
+
+def tiktok_state(creds, mock, flag, err_current):
+    """(status, checklist) of TikTok Affiliate IM. creds: {key name: present}."""
+    needs = [["App key + secret TikTok Shop", bool(creds.get("TIKTOK_APP_KEY") and creds.get("TIKTOK_APP_SECRET")),
+              "tiktok_app_key, tiktok_app_secret"],
+             ["Access token shop", bool(creds.get("TIKTOK_SANDBOX_ACCESS_TOKEN")), "tiktok_sandbox_access_token"],
+             ["Bật gửi thật TikTok IM", bool(flag), "KOC Settings → enable_tiktok_im"],
+             ["Gửi thật (tắt chế độ thử)", not mock, "KOC Settings → mock_mode = 0"]]
+    if not all(n[1] for n in needs[:2]):
+        return "setup", needs
+    if err_current:
+        return "error", needs
+    if mock:
+        return "mock", needs
+    return ("ready" if flag else "setup"), needs
+
+
+def email_state(outgoing):
+    """(status, checklist) of Email / KOC portal: the portal always works, email needs an outgoing account."""
+    needs = [["Cổng KOC (/koc)", True, ""],
+             ["Tài khoản email gửi đi", bool(outgoing), "Email Account → Enable Outgoing"]]
+    return ("ready" if outgoing else "partial"), needs
+
+
+def _error_row(channel_label):
     rows = frappe.get_all(L.JOB, filters={"channel": channel_label, "status": ["in", ["Failed", "Unknown"]]},
-                          fields=["error_code", "modified"], order_by="modified desc", limit_page_length=1)
-    return (rows[0].error_code, str(rows[0].modified)[:16]) if rows else ("", "")
+                          fields=["error_code", "error_message", "modified"], order_by="modified desc",
+                          limit_page_length=1)
+    sent = frappe.get_all(L.JOB, filters={"channel": channel_label, "status": "Sent"}, fields=["sent_at", "modified"],
+                          order_by="modified desc", limit_page_length=1)
+    err = rows[0] if rows else None
+    last_sent = (sent[0].sent_at or sent[0].modified) if sent else None
+    return err, last_sent
+
+
+def _err_text(err):
+    if not err:
+        return "Không có"
+    msg = f" · {str(err.error_message)[:120]}" if err.get("error_message") else ""
+    return f"{err.error_code} ({str(err.modified)[:16]}){msg}"
+
+
+def _tiktok_creds():
+    import os
+    return {k: bool(os.environ.get(k) or frappe.conf.get(k.lower())) for k in TIKTOK_CRED_KEYS}
+
+
+def _outgoing_email():
+    return frappe.get_all("Email Account", filters={"enable_outgoing": 1}, pluck="email_id", limit_page_length=5)
+
+
+def _checks():
+    return L._json(frappe.db.get_default(CHECK_KEY), {})
 
 
 @_whitelist
 def channels():
-    """Rows for the Channels tab: status ready|mock|error|off, one-line summary, detail pairs. No secrets."""
+    """Rows for the Channels tab: status ready|mock|setup|partial|error|off, one-line summary, detail pairs,
+    a checklist of what the channel needs and the last live check. No secrets."""
     _require_ops()
     cfgs = {r.channel_code: r for r in frappe.get_all("KOC Channel Config", fields=["channel_code", "is_enabled"],
                                                       limit_page_length=50)}
     mock = bool(_single("mock_mode"))
+    now = frappe.utils.now_datetime()
     tpl = L.template_map()
     approved = sum(1 for t in tpl.values() if t["status"] == "approved")
     senders = frappe.get_all("KOC Sender Account", filters={"channel": "Zalo Personal"},
                              fields=["name", "health", "is_active", "last_heartbeat_at"], limit_page_length=0)
     friends = frappe.db.count("KOC Zalo Relationship", {"is_friend": 1})
     quota = L._json(frappe.db.get_default("koc_zns_quota"), {})
-    zerr = _last_error("Zalo ZNS")
-    terr = _last_error("TikTok")
+    checks = _checks()
     token = bool(frappe.conf.get("zalo_oa_access_token"))
     out = []
     for code, label in CHANNEL_CODES.items():
@@ -148,9 +231,8 @@ def channels():
         on = bool(row and row.is_enabled)
         if code not in ALWAYS_LISTED and not on:
             continue
-        st, summary, info = "ready", "", []
+        st, summary, info, needs = "ready", "", [], []
         if code == "ZALO_PERSONAL":
-            now = frappe.utils.now_datetime()
             win = frappe.db.get_value("KOC Settings", "KOC Settings", ["msg_send_window_start", "msg_send_window_end"],
                                       as_dict=True) or {}
             st, n_on, n_ok = zalo_personal_state(senders, now, send_window_open(
@@ -159,24 +241,95 @@ def channels():
             info = [["Tình trạng", ZALO_STATE_TEXT[st]], ["Nick báo về", str(len(senders))],
                     ["Nick đang bật", str(n_on)], ["KOC là bạn", str(friends)]]
         elif code == "ZALO_ZNS":
-            st = "error" if not token or zerr[0] else ("mock" if mock else "ready")
-            summary = ("Chưa có token OA" if not token else
+            err, last_sent = _error_row("Zalo ZNS")
+            cur = bool(err) and error_is_current(err.modified, last_sent, now)
+            st, needs = zns_state(token, mock, approved, cur)
+            summary = ("Chưa kết nối Zalo OA (thiếu access token)" if not token else
+                       f"Lỗi gần nhất {err.error_code}" if cur else
                        f"Hạn mức {quota.get('remaining', '?')}/{quota.get('daily', '?')} · {approved} mẫu đã duyệt")
             info = [["Token", "Có (site config)" if token else "Chưa có"], ["Mẫu đã duyệt", str(approved)],
                     ["Hạn mức còn lại", f"{quota.get('remaining', '?')}/{quota.get('daily', '?')}"],
-                    ["Lỗi gần nhất", f"{zerr[0]} ({zerr[1]})" if zerr[0] else "Không có"]]
+                    ["Lỗi gần nhất", _err_text(err)]]
         elif code == "TIKTOK_IM":
             flag = bool(_single("enable_tiktok_im"))
-            st = "error" if terr[0] else ("mock" if mock else ("ready" if flag else "off"))
-            summary = f"Lỗi gần nhất {terr[0]}" if terr[0] else ("Đang bật" if flag else "Chưa bật gửi thật")
-            info = [["Gửi thật", "Bật" if flag else "Tắt"], ["Lỗi gần nhất", f"{terr[0]} ({terr[1]})" if terr[0] else "Không có"]]
-        elif code != "EMAIL_PORTAL":
+            err, last_sent = _error_row("TikTok")
+            cur = bool(err) and error_is_current(err.modified, last_sent, now)
+            st, needs = tiktok_state(_tiktok_creds(), mock, flag, cur)
+            summary = ("Thiếu thông tin kết nối TikTok Shop" if not all(n[1] for n in needs[:2]) else
+                       f"Lỗi gần nhất {err.error_code}" if cur else
+                       "Chế độ thử: chưa gửi thật" if mock else ("Đang gửi thật" if flag else "Chưa bật gửi thật"))
+            info = [["Gửi thật", "Bật" if flag else "Tắt"], ["Chế độ thử", "Bật" if mock else "Tắt"],
+                    ["Lỗi gần nhất", _err_text(err)]]
+        elif code == "EMAIL_PORTAL":
+            mails = _outgoing_email()
+            st, needs = email_state(mails)
+            summary = f"Cổng KOC · gửi email từ {mails[0]}" if mails else "Cổng KOC chạy · chưa có email gửi đi"
+            info = [["Email gửi đi", ", ".join(mails) or "Chưa có"]]
+        else:
             st, summary = "off", "Chưa kết nối"
         out.append({"id": code, "name": label, "on": on, "status": "off" if not on else st, "summary": summary,
-                    "info": info})
+                    "info": info, "needs": needs, "check": checks.get(code)})
     catalog = [{"id": c, "name": n} for c, n in CHANNEL_CODES.items()
                if c not in ALWAYS_LISTED and not (cfgs.get(c) and cfgs[c].is_enabled) and c in cfgs]
     return {"channels": out, "catalog": catalog, "mock_mode": mock}
+
+
+def _probe_zns(http_get=None):
+    token = frappe.conf.get("zalo_oa_access_token")
+    if not token:
+        return {"ok": 0, "code": "ZNS_NOT_CONFIGURED", "message": "Chưa có zalo_oa_access_token trong site config"}
+    if http_get is None:
+        import requests
+        http_get = requests.get
+    try:
+        payload = http_get(ZNS_QUOTA_URL, headers={"access_token": token}, timeout=15).json()
+    except Exception as exc:  # noqa: BLE001 - a failed probe is reported, never raised
+        return {"ok": 0, "code": "NETWORK", "message": type(exc).__name__}
+    code = int(payload.get("error", -1))
+    if code != 0:
+        return {"ok": 0, "code": f"ZNS_{code}", "message": str(payload.get("message") or "")[:200]}
+    data = payload.get("data") or {}
+    quota = {"daily": data.get("dailyQuota"), "remaining": data.get("remainingQuota")}
+    frappe.db.set_default("koc_zns_quota", json.dumps(quota))
+    return {"ok": 1, "code": "OK", "message": f"Hạn mức hôm nay {quota['remaining']}/{quota['daily']}"}
+
+
+def _probe_tiktok(client=None):
+    from ecentric_tiktok.adapters.tiktok_im import classify_error
+    from ecentric_tiktok.affiliate import im
+    try:
+        client = client or im.get_client(allow_write=False)
+        page = im.list_conversations(client, page_size=1)
+    except KeyError as exc:  # MissingCredentials
+        return {"ok": 0, "code": "CLIENT_NOT_CONFIGURED", "message": str(exc)[:200]}
+    except Exception as exc:  # noqa: BLE001
+        _, code = classify_error(exc)
+        return {"ok": 0, "code": code, "message": str(exc)[:300]}
+    n = len((page or {}).get("conversations") or [])
+    return {"ok": 1, "code": "OK", "message": f"Đọc được hộp thư TikTok Shop ({n} hội thoại ở trang đầu)"}
+
+
+def _probe_email():
+    mails = _outgoing_email()
+    if not mails:
+        return {"ok": 0, "code": "NO_OUTGOING_EMAIL", "message": "Chưa có Email Account bật gửi đi"}
+    return {"ok": 1, "code": "OK", "message": f"Gửi email từ {mails[0]}"}
+
+
+@_whitelist
+def channel_check(code):
+    """Live, read-only check of one channel's connection (no message is sent). Keeps the last result per channel."""
+    _require_ops()
+    probes = {"ZALO_ZNS": _probe_zns, "TIKTOK_IM": _probe_tiktok, "EMAIL_PORTAL": _probe_email}
+    if code not in probes:
+        frappe.throw(_("This channel has no live check"))
+    res = probes[code]()
+    res["at"] = frappe.utils.now_datetime().strftime("%Y-%m-%d %H:%M")
+    checks = _checks()
+    checks[code] = res
+    frappe.db.set_default(CHECK_KEY, json.dumps(checks, ensure_ascii=False))
+    frappe.db.commit()
+    return res
 
 
 @_whitelist

@@ -165,10 +165,6 @@ class ZnsAdapterTests(unittest.TestCase):
         self.assertEqual(self.send({"error": -109, "message": "bad template"})["status"], "Failed Permanent")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ZaloPersonalStateTests(unittest.TestCase):
     def test_states(self):
         from ecentric_tiktok.messaging.lifecycle_api import zalo_personal_state as st
@@ -190,3 +186,95 @@ class ZaloPersonalStateTests(unittest.TestCase):
         self.assertTrue(send_window_open("08:00", "21:00", NOW))
         self.assertFalse(send_window_open("08:00", "21:00", NOW.replace(hour=22)))
         self.assertTrue(send_window_open("20:00", "02:00", NOW.replace(hour=1)))
+
+class ChannelStateTests(unittest.TestCase):
+    def test_old_or_superseded_errors_do_not_mark_the_channel(self):
+        from ecentric_tiktok.messaging.lifecycle_api import error_is_current as cur
+        self.assertTrue(cur("2026-12-19 09:00:00", None, NOW))
+        self.assertFalse(cur("2026-12-15 09:00:00", None, NOW))  # older than 72 h
+        self.assertFalse(cur("2026-12-19 09:00:00", "2026-12-19 09:30:00", NOW))  # sent afterwards
+        self.assertTrue(cur("2026-12-19 09:00:00", "2026-12-19 08:00:00", NOW))
+        self.assertFalse(cur(None, None, NOW))
+
+    def test_zns_needs_token_then_template(self):
+        from ecentric_tiktok.messaging.lifecycle_api import zns_state as z
+        self.assertEqual(z(False, True, 0, False)[0], "setup")
+        self.assertEqual(z(True, False, 0, True)[0], "error")
+        self.assertEqual(z(True, True, 1, False)[0], "mock")
+        self.assertEqual(z(True, False, 0, False)[0], "setup")
+        st, needs = z(True, False, 2, False)
+        self.assertEqual(st, "ready")
+        self.assertTrue(all(n[1] for n in needs))
+
+    def test_tiktok_needs_credentials_before_anything(self):
+        from ecentric_tiktok.messaging.lifecycle_api import tiktok_state as t
+        full = {"TIKTOK_APP_KEY": True, "TIKTOK_APP_SECRET": True, "TIKTOK_SANDBOX_ACCESS_TOKEN": True}
+        self.assertEqual(t({}, True, 0, True)[0], "setup")
+        self.assertEqual(t(full, True, 0, True)[0], "error")
+        self.assertEqual(t(full, True, 0, False)[0], "mock")
+        self.assertEqual(t(full, False, 0, False)[0], "setup")
+        self.assertEqual(t(full, False, 1, False)[0], "ready")
+
+    def test_email_portal_without_outgoing_account_is_partial(self):
+        from ecentric_tiktok.messaging.lifecycle_api import email_state as e
+        self.assertEqual(e([])[0], "partial")
+        self.assertEqual(e(["ops@ecentric.vn"])[0], "ready")
+
+
+class ProbeTests(unittest.TestCase):
+    """Live checks are read-only: ZNS asks for the quota, TikTok lists one conversation."""
+    def setUp(self):
+        from ecentric_tiktok.messaging import lifecycle_api as A
+        self.A, self.saved, self.defaults = A, A.frappe, {}
+        test = self
+
+        class DB:
+            def set_default(self, k, v):
+                test.defaults[k] = v
+
+        class FakeFrappe:
+            conf = {"zalo_oa_access_token": "tok"}
+            db = DB()
+        A.frappe = FakeFrappe()
+
+    def tearDown(self):
+        self.A.frappe = self.saved
+
+    def test_zns_quota_probe(self):
+        class R:
+            def __init__(self, p):
+                self.p = p
+
+            def json(self):
+                return self.p
+        ok = self.A._probe_zns(http_get=lambda url, headers=None, timeout=None: R(
+            {"error": 0, "data": {"dailyQuota": 500, "remainingQuota": 480}}))
+        self.assertEqual(ok["ok"], 1)
+        self.assertIn("480/500", ok["message"])
+        self.assertIn("koc_zns_quota", self.defaults)
+        bad = self.A._probe_zns(http_get=lambda *a, **k: R({"error": -124, "message": "Access token invalid"}))
+        self.assertEqual((bad["ok"], bad["code"]), (0, "ZNS_-124"))
+        self.A.frappe.conf = {}
+        self.assertEqual(self.A._probe_zns()["code"], "ZNS_NOT_CONFIGURED")
+
+    def test_tiktok_probe_reads_and_maps_errors(self):
+        from ecentric_tiktok.tiktok.client import TikTokApiError
+
+        class Client:
+            def __init__(self, fail=None):
+                self.fail, self.calls = fail, []
+
+            def request(self, method, path, query=None, body=None):
+                self.calls.append(method)
+                if self.fail:
+                    raise self.fail
+                return {"conversations": [{"id": "1"}]}
+        c = Client()
+        self.assertEqual(self.A._probe_tiktok(client=c)["ok"], 1)
+        self.assertEqual(c.calls, ["GET"])
+        err = TikTokApiError(105002, "Access token is expired", http_status=200)
+        self.assertEqual(self.A._probe_tiktok(client=Client(err))["code"], "AUTH_REQUIRED")
+
+
+if __name__ == "__main__":
+    unittest.main()

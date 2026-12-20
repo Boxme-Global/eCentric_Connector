@@ -1,6 +1,6 @@
-"""Omisell connection for brands: read orders, products and stock through the Omisell public API.
+"""Omisell connection for brands: read shops and products through Omisell's MCP server.
 
-A brand connects in its own portal through Omisell's merchant-connect consent page. We keep one
-`Omisell Connection` per brand organization and Omisell business, read-only. This is separate from
-the shared TikTok app token, which Omisell keeps and never hands over through this API.
+A brand consents on Omisell's own site (OAuth 2.1 + PKCE on mcp.omisell.com, the path OmiCare
+uses). We keep one `Omisell Connection` per brand organization, read-only. This is separate from
+the shared TikTok app token, which Omisell keeps and never hands over.
 """

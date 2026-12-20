@@ -1,4 +1,5 @@
 """Brand portal Omisell API: mock gating, callback failures, cron isolation (fake Frappe)."""
+import datetime
 import os
 import sys
 import types
@@ -97,7 +98,10 @@ def fake_frappe(user="brand@x.vn", roles=("Brand Portal User",), orgs=("ORG-A",)
     f.db = types.SimpleNamespace(
         exists=lambda dt, name: name in store,
         get_value=lambda *a, **kw: None,
-        set_value=lambda *a, **kw: None,
+        set_value=lambda dt, name, k, v=None, **kw: store.get(name, {}).update({k: v}) if dt == api.DT else None,
+        sql=lambda q, *a: log.append("LOCK") if "for update" in q else None,
+        get_global=lambda k: f.conf.get("__global_" + k),
+        set_global=lambda k, v: f.conf.__setitem__("__global_" + k, v),
         commit=lambda: commits.append(1),
         rollback=lambda: None,
         table_exists=lambda dt: True,
@@ -114,9 +118,15 @@ def fake_frappe(user="brand@x.vn", roles=("Brand Portal User",), orgs=("ORG-A",)
             cache.pop(k, None)
 
     f.cache = lambda: Cache()
+    now = datetime.datetime(2026, 12, 20, 12, 0, 0)
+
+    def add_to_date(d=None, seconds=0, **kw):
+        return (d or now) + datetime.timedelta(seconds=seconds)
+
     f.utils = types.SimpleNamespace(
-        get_url=lambda p="": "https://site" + p, add_to_date=lambda *a, **kw: "2026-12-21 00:00:00",
-        now_datetime=lambda: "2026-12-20 00:00:00", get_fullname=lambda u: u)
+        get_url=lambda p="": "https://site" + p, add_to_date=add_to_date, now_datetime=lambda: now,
+        get_datetime=lambda v: v, get_fullname=lambda u: u)
+    f._now = now
     f._store, f._log, f._commits = store, log, commits
     return f
 
@@ -139,10 +149,21 @@ class TestMockGate(unittest.TestCase):
             self.assertIn("code=MOCK", api.start_connect("ORG-A")["url"])
 
     def test_live_mode_any_brand_admin(self):
-        f = fake_frappe(conf={"omisell_mock": 0, "omisell_client_id": "cid", "omisell_authorize_url": "https://o/a"})
+        f = fake_frappe(conf={"omisell_mock": 0, "omisell_client_id": "cid", "omisell_client_secret": "sec"})
         with mock.patch.object(api, "frappe", f):
             self.assertTrue(api.get_status()["organizations"][0]["can_manage"])
-            self.assertTrue(api.start_connect("ORG-A")["url"].startswith("https://o/a?"))
+            url = api.start_connect("ORG-A")["url"]
+        self.assertTrue(url.startswith("https://mcp.omisell.com/oauth/authorize?"))
+        self.assertIn("code_challenge=", url)
+        self.assertIn("client_id=cid", url)
+        # The PKCE verifier stays server side, keyed by the state's nonce.
+        self.assertNotIn("code_verifier", url)
+
+    def test_live_mode_without_client_refuses(self):
+        f = fake_frappe(conf={"omisell_mock": 0})
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api, "_decrypt", return_value=None):
+            with self.assertRaises(f.ValidationError):
+                api.start_connect("ORG-A")
 
     def test_other_org_still_refused(self):
         f = fake_frappe(conf={"omisell_mock_orgs": "ORG-B"})
@@ -190,6 +211,159 @@ class TestCallback(unittest.TestCase):
             view = api.get_status()["connections"][0]
             self.assertNotIn("access_token", view)
             self.assertEqual(view["shop_count"], 1)
+
+
+LIVE = {"omisell_mock": 0, "omisell_client_id": "cid", "omisell_client_secret": "sec"}
+
+
+class TestLiveConnect(unittest.TestCase):
+    def _start(self, f):
+        with mock.patch.object(api, "frappe", f):
+            url = api.start_connect("ORG-A")["url"]
+        return url.split("state=")[1].split("&")[0]
+
+    def test_callback_exchanges_with_pkce_and_keeps_refresh_token(self):
+        f = fake_frappe(conf=LIVE)
+        state = self._start(f)
+        from urllib.parse import unquote
+        state = unquote(state)
+        seen = {}
+
+        def post_token(provider, cid, secret, data, http=None):
+            seen.update(data, cid=cid, secret=secret)
+            return {"access_token": "A1", "refresh_token": "R1", "expires_in": 3600}
+
+        enc = {}
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api.mcp_oauth, "post_token", post_token), \
+                mock.patch.object(api, "_refresh_shops"), \
+                mock.patch.object(api, "_encrypt", lambda dt, n, v, k: enc.__setitem__(k, v)):
+            api.oauth_callback(code="C1", state=state, iss="https://mcp.omisell.com")
+        doc = list(f._store.values())[0]
+        self.assertEqual((doc["access_token"], doc["refresh_token"], doc["status"]), ("A1", "R1", "Connected"))
+        self.assertEqual((seen["grant_type"], seen["code"], seen["cid"], seen["secret"]), ("authorization_code", "C1", "cid", "sec"))
+        self.assertTrue(len(seen["code_verifier"]) > 40)
+        self.assertIn("omisell=shops", f.local.response["location"])
+
+    def test_no_refresh_token_fails(self):
+        f = fake_frappe(conf=LIVE)
+        from urllib.parse import unquote
+        state = unquote(self._start(f))
+        with mock.patch.object(api, "frappe", f), \
+                mock.patch.object(api.mcp_oauth, "post_token", lambda *a, **k: {"access_token": "A1"}):
+            api.oauth_callback(code="C1", state=state)
+        self.assertIn("omisell=failed", f.local.response["location"])
+        self.assertEqual(f._store, {})
+
+    def test_wrong_issuer_refused(self):
+        f = fake_frappe(conf=LIVE)
+        from urllib.parse import unquote
+        state = unquote(self._start(f))
+        with mock.patch.object(api, "frappe", f):
+            api.oauth_callback(code="C1", state=state, iss="https://evil.example")
+        self.assertIn("omisell=invalid", f.local.response["location"])
+
+    def test_state_is_one_time(self):
+        f = fake_frappe(conf=LIVE)
+        from urllib.parse import unquote
+        state = unquote(self._start(f))
+        tok = {"access_token": "A1", "refresh_token": "R1", "expires_in": 3600}
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api.mcp_oauth, "post_token", lambda *a, **k: tok), \
+                mock.patch.object(api, "_refresh_shops"):
+            api.oauth_callback(code="C1", state=state)
+            api.oauth_callback(code="C1", state=state)
+        self.assertIn("omisell=invalid", f.local.response["location"])
+
+
+class TestRefresh(unittest.TestCase):
+    def _conn(self, f, expires_in):
+        f._store["C1"] = {"organization": "ORG-A", "status": "Connected", "access_token": "OLD",
+                          "refresh_token": "R0", "token_expires_at": f._now + datetime.timedelta(seconds=expires_in)}
+
+    def test_valid_token_is_reused(self):
+        f = fake_frappe(conf=LIVE)
+        self._conn(f, 3000)
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api.mcp_oauth, "post_token") as pt:
+            self.assertEqual(api.fresh_access_token("C1"), "OLD")
+        pt.assert_not_called()
+        self.assertEqual(f._log, ["LOCK"])
+
+    def test_expiring_token_refreshes_rotates_and_commits(self):
+        f = fake_frappe(conf=LIVE)
+        self._conn(f, 30)
+        enc = {}
+        calls = []
+
+        def post_token(provider, cid, secret, data, http=None):
+            calls.append(data)
+            return {"access_token": "NEW", "refresh_token": "R1", "expires_in": 3600}
+
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api.mcp_oauth, "post_token", post_token), \
+                mock.patch.object(api, "_encrypt", lambda dt, n, v, k: enc.__setitem__(k, v)):
+            self.assertEqual(api.fresh_access_token("C1"), "NEW")
+        self.assertEqual(calls, [{"grant_type": "refresh_token", "refresh_token": "R0"}])
+        self.assertEqual(enc, {"access_token": "NEW", "refresh_token": "R1"})
+        self.assertEqual(f._log, ["LOCK"])
+        self.assertTrue(f._commits)
+
+    def test_force_refreshes_even_if_not_expired(self):
+        f = fake_frappe(conf=LIVE)
+        self._conn(f, 3000)
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api, "_encrypt", lambda *a: None), \
+                mock.patch.object(api.mcp_oauth, "post_token", lambda *a, **k: {"access_token": "N", "expires_in": 60}):
+            self.assertEqual(api.fresh_access_token("C1", force=True), "N")
+
+    def test_revoked_grant_marks_expired_through_sync(self):
+        f = fake_frappe(conf=LIVE)
+        self._conn(f, 30)
+
+        def refused(*a, **k):
+            raise api.mcp_oauth.NeedsReconnect("revoked")
+
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api.mcp_oauth, "post_token", refused):
+            api._sync(f.get_doc(api.DT, "C1"))
+        self.assertEqual(f._store["C1"]["status"], "Expired")
+
+
+class TestBusinesses(unittest.TestCase):
+    def test_multi_business_grant_picks_first_vn_business_with_shops(self):
+        f = fake_frappe()
+        f._store["C1"] = {"organization": "ORG-A", "status": "Connected", "access_token": "mock-1"}
+        doc = f.get_doc(api.DT, "C1")
+        client = mock.Mock()
+        client.business_id = None
+        answers = [api.BusinessRequired([{"business_id": 1, "country": "TH"}, {"business_id": 2, "country": "VN", "name": "B2"},
+                                         {"business_id": 3, "country": "VN"}]),
+                   api.OmisellError("no access"), [{"id": "9"}]]
+
+        def shops():
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+
+        client.shops.side_effect = shops
+        with mock.patch.object(api, "frappe", f):
+            self.assertEqual(api._read_shops(doc, client), [{"id": "9"}])
+        self.assertEqual((doc.business_id, doc.country), ("3", "VN"))
+
+
+class TestRegister(unittest.TestCase):
+    def test_only_system_manager(self):
+        f = fake_frappe()
+        with mock.patch.object(api, "frappe", f):
+            with self.assertRaises(PermissionError_):
+                api.register_client()
+
+    def test_registers_once_and_stores_secret_encrypted(self):
+        f = fake_frappe(roles=("System Manager",))
+        enc = {}
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api, "_decrypt", return_value=None), \
+                mock.patch.object(api, "_encrypt", lambda dt, n, v, k: enc.__setitem__((dt, n, k), v)), \
+                mock.patch.object(api.mcp_oauth, "register_client", return_value={"client_id": "c9", "client_secret": "s9"}) as reg:
+            self.assertEqual(api.register_client(), {"client_id": "c9", "registered": True})
+            self.assertEqual(api.register_client()["registered"], False)
+        reg.assert_called_once_with("omisell", "https://site/api/method/ecentric_tiktok.omisell.api.oauth_callback")
+        self.assertEqual(enc, {(api.DT, "__mcp_client__", "client_secret"): "s9"})
 
 
 class TestSyncAll(unittest.TestCase):

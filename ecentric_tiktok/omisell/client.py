@@ -1,79 +1,74 @@
-"""Read-only client for the Omisell public API (https://developers.omisell.com).
+"""Read-only Omisell client over Omisell's MCP server (https://mcp.omisell.com/mcp).
 
-Auth: `Authorization: Merchant <token>` (merchant-connect flow) plus `Shop-ID` where a call is
-scoped to one shop. Omisell counts 100 requests per 60 s per seller account, shared with every
-other integration of that seller, so we keep our own gap between calls (default 2 s, about 30 a
-minute) and stop on 429 instead of retrying in a loop.
+Same path as OmiCare: OAuth 2.1 token from the brand's consent, then MCP tools/call.
+Tools used: `list_stores` (the business's shops) and `list_product_stores` (active listings
+of a shop). OmiCare budgets about 35 background calls a minute per grant; we keep a gap
+between calls (default 2 s, about 30 a minute) and stop on 429 instead of retrying in a loop.
 """
 import json
 import os
 import time
 
-BASE_URL = "https://api.omisell.com"
-SHOP_LIST = "/api/v2/public/shop/list"
-PRODUCT_LIST = "/api/v2/public/product/list"
-PAGE_SIZE = 50
+from .. import mcp_oauth
+
+OmisellError = mcp_oauth.McpError
+AuthExpired = mcp_oauth.NeedsReconnect
+RateLimited = mcp_oauth.RateLimited
+BusinessRequired = mcp_oauth.BusinessRequired
+
+PROVIDER = "omisell"
+STORE_LIMIT = 100
+LISTING_LIMIT = 200  # list_product_stores' maximum; it has no cursor
 FIXTURES = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tests", "fixtures")
+TIKTOK = ("tiktokshop", "tiktok", "tiktok_shop")
 
 
-class OmisellError(Exception):
-    pass
+class _Resp:
+    def __init__(self, status, body, headers=None):
+        self.status_code, self._body, self.headers = status, body, headers or {"Content-Type": "application/json"}
+        self.content = json.dumps(body).encode()
 
-
-class AuthExpired(OmisellError):
-    """Omisell refused the token (401): revoked on Omisell's side or expired."""
-
-
-class RateLimited(OmisellError):
-    def __init__(self, retry_after):
-        super().__init__(f"Omisell rate limit, retry after {retry_after}s")
-        self.retry_after = retry_after
-
-
-def http_transport(method, url, headers, params, timeout=20):
-    import requests
-    r = requests.request(method, url, headers=headers, params=params, timeout=timeout)
-    try:
-        body = r.json()
-    except ValueError:
-        body = {"error": True, "messages": r.text[:200]}
-    return r.status_code, body
+    def json(self):
+        return self._body
 
 
 class MockTransport:
-    """Serves fixture pages; used in tests and while the site runs in mock mode."""
+    """Answers MCP tools/call from fixtures; used in tests and while the site runs in mock mode."""
 
-    def __init__(self, fixtures_dir=FIXTURES, status=200):
-        self.dir = fixtures_dir
-        self.status = status
+    def __init__(self, fixtures_dir=FIXTURES, status=200, tool_error=None):
+        self.dir, self.status, self.tool_error = fixtures_dir, status, tool_error
         self.calls = []
 
-    def __call__(self, method, url, headers, params, timeout=20):
-        self.calls.append((method, url, dict(headers), dict(params or {})))
+    def post(self, url, json=None, headers=None, timeout=None, **kw):
+        params = (json or {}).get("params") or {}
+        self.calls.append((url, dict(headers or {}), params.get("name"), dict(params.get("arguments") or {})))
         if self.status != 200:
-            return self.status, {"error": True, "error_code": self.status, "messages": "mock error",
-                                 "data": {"retry_after": 30}}
-        name = "omisell_shops.json" if url.endswith(SHOP_LIST) else "omisell_products.json"
-        with open(os.path.join(self.dir, name), encoding="utf-8") as f:
-            data = json.load(f)
-        shop = headers.get("Shop-ID")
-        if shop and url.endswith(PRODUCT_LIST):
-            rows = [r for r in data["results"] if str(r.get("shop_id")) == str(shop)]
-            data = dict(data, results=rows, count=len(rows))
-        return 200, {"data": data, "error": False}
+            return _Resp(self.status, {}, {"Retry-After": "30"})
+        if self.tool_error:
+            data = dict(self.tool_error)
+        else:
+            name = "omisell_shops.json" if params.get("name") == "list_stores" else "omisell_products.json"
+            with open(os.path.join(self.dir, name), encoding="utf-8") as f:
+                data = _load(f)
+            ids = (params.get("arguments") or {}).get("store_ids")
+            if ids and "product_stores" in data:
+                data["product_stores"] = [r for r in data["product_stores"] if r.get("store_id") in ids]
+        return _Resp(200, {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": data, "isError": False}})
+
+
+def _load(f):
+    return json.load(f)
 
 
 class OmisellClient:
-    def __init__(self, token, transport=None, base_url=BASE_URL, min_gap=2.0,
+    def __init__(self, token, transport=None, business_id=None, min_gap=2.0,
                  clock=time.monotonic, sleep=time.sleep):
         if not token:
             raise AuthExpired("No Omisell token")
-        self.token = token
-        self.transport = transport or http_transport
-        self.base_url = base_url.rstrip("/")
-        self.min_gap = min_gap
-        self.clock = clock
-        self.sleep = sleep
+        self.token = token if callable(token) else (lambda force, t=token: t)
+        self.http = transport
+        self.business_id = business_id
+        self.min_gap, self.clock, self.sleep = min_gap, clock, sleep
         self._last = None
 
     def _wait(self):
@@ -83,43 +78,30 @@ class OmisellClient:
                 self.sleep(gap)
         self._last = self.clock()
 
-    def get(self, path, params=None, shop_id=None):
+    def call(self, name, arguments):
         self._wait()
-        headers = {"Authorization": f"Merchant {self.token}", "Content-Type": "application/json"}
-        if shop_id:
-            headers["Shop-ID"] = str(shop_id)
-        status, body = self.transport("GET", self.base_url + path, headers, params or {})
-        body = body if isinstance(body, dict) else {}
-        if status == 401:
-            raise AuthExpired(body.get("messages") or "Unauthorized")
-        if status == 429:
-            retry = (body.get("data") or {}).get("retry_after") or 60
-            raise RateLimited(int(retry))
-        if status != 200 or body.get("error"):
-            raise OmisellError(body.get("messages") or f"HTTP {status}")
-        return body.get("data") or {}
-
-    def _pages(self, path, params=None, shop_id=None, max_pages=20):
-        out = []
-        for page in range(1, max_pages + 1):
-            data = self.get(path, dict(params or {}, page=page, page_size=PAGE_SIZE), shop_id=shop_id)
-            rows = data.get("results") or []
-            out.extend(rows)
-            if not data.get("next") or not rows:
-                break
-        return out
+        args = dict(arguments)
+        if self.business_id:
+            args["business_id"] = self.business_id
+        return mcp_oauth.call_tool(PROVIDER, name, args, self.token, http=self.http)
 
     def shops(self):
-        return [{
-            "id": str(s.get("id")),
-            "name": s.get("name") or "",
-            "platform": s.get("platform") or "",
-            "platform_label": s.get("platform_label") or s.get("platform") or "",
-            "external_id": str(s.get("external_id") or ""),
-            "country": s.get("country") or "",
-            "business_id": str(s.get("business_id") or ""),
-        } for s in self._pages(SHOP_LIST, {"is_active": "1"})]
+        rows = self.call("list_stores", {"limit": STORE_LIMIT}).get("stores") or []
+        out = []
+        for s in rows:
+            platform = str(s.get("platform") or s.get("channel") or "").lower()
+            out.append({
+                "id": str(s.get("id")),
+                "name": s.get("name") or "",
+                "platform": "tiktokshop" if platform in TIKTOK else platform,
+                "platform_label": s.get("platform_label") or s.get("channel_name") or s.get("platform") or s.get("channel") or "",
+                "external_id": str(s.get("external_id") or s.get("platform_shop_id") or s.get("shop_id") or ""),
+                "country": s.get("country") or "",
+                "business_id": str(s.get("business_id") or self.business_id or ""),
+            })
+        return out
 
-    def product_count(self, shop_id=None):
-        data = self.get(PRODUCT_LIST, {"page": 1, "page_size": 1}, shop_id=shop_id)
-        return int(data.get("count") or 0)
+    def product_count(self, store_id):
+        data = self.call("list_product_stores", {"store_ids": [int(store_id)], "status": "active",
+                                                  "limit": LISTING_LIMIT})
+        return len(data.get("product_stores") or [])

@@ -5,7 +5,9 @@ Who may do what:
   sync and disconnect that organization's connection.
 - KOC Manager / KOC User / KOC Viewer / System Manager: see every connection, change nothing.
 Tokens never leave the server. Mock mode (the default until Omisell gives eCentric a
-merchant-connect client) skips Omisell entirely and reads fixtures.
+merchant-connect client) skips Omisell entirely and reads fixtures; while it is on, only the
+organizations listed in site config `omisell_mock_orgs` (test brands) may connect, so a real
+brand never gets a demo connection.
 """
 import json
 from urllib.parse import urlencode
@@ -47,13 +49,26 @@ def _ctx():
             "brand": BRAND_ROLE in roles and bool(orgs)}
 
 
-def _can_manage(ctx, org):
+def _mock_orgs():
+    v = _conf("omisell_mock_orgs") or []
+    if isinstance(v, str):
+        v = v.split(",")
+    return {str(x).strip() for x in v if str(x).strip()}
+
+
+def _is_brand_admin(ctx, org):
     return ctx["brand"] and org in ctx["orgs"]
 
 
+def _can_manage(ctx, org):
+    return _is_brand_admin(ctx, org) and (not is_mock() or org in _mock_orgs())
+
+
 def _require_manage(ctx, org):
-    if not _can_manage(ctx, org):
+    if not _is_brand_admin(ctx, org):
         frappe.throw(_("Only your brand's portal users can change this connection."), frappe.PermissionError)
+    if not _can_manage(ctx, org):
+        frappe.throw(_("The Omisell connection is not open yet."), frappe.PermissionError)
 
 
 def _conn(name, ctx, manage=False):
@@ -167,7 +182,13 @@ def oauth_callback(code=None, state=None, error=None):
         "connected_by": ctx["user"], "connected_at": frappe.utils.now_datetime(), "last_error": "",
     })
     doc.save(ignore_permissions=True)
-    _refresh_shops(doc, keep_selection=bool(name))
+    frappe.db.commit()  # keep the token even if reading the shop list fails below
+    try:
+        _refresh_shops(doc, keep_selection=bool(name))
+    except Exception as e:
+        _record_failure(doc, e)
+        frappe.db.commit()
+        return _redirect({"connection": doc.name})
     frappe.db.commit()
     return _redirect({"omisell": "shops", "connection": doc.name})
 
@@ -198,17 +219,26 @@ def _apply_mapping(doc):
                                 update_modified=False)
 
 
+def _record_failure(doc, exc):
+    """Store why a sync failed. Unexpected errors (network, code) are logged; the brand sees a generic note."""
+    if isinstance(exc, AuthExpired):
+        doc.db_set({"status": "Expired", "last_error": "Omisell refused access"}, update_modified=False)
+    elif isinstance(exc, RateLimited):
+        doc.db_set("last_error", f"Rate limited, retry in {exc.retry_after}s", update_modified=False)
+    elif isinstance(exc, OmisellError):
+        doc.db_set({"status": "Error", "last_error": str(exc)[:140]}, update_modified=False)
+    else:
+        frappe.log_error(title="Omisell sync failed", message=frappe.get_traceback())
+        doc.db_set({"status": "Error", "last_error": "Sync failed, will retry"}, update_modified=False)
+
+
 def _sync(doc):
     try:
         _refresh_shops(doc)
         _apply_mapping(doc)
         doc.db_set({"status": "Connected", "last_error": ""}, update_modified=False)
-    except AuthExpired:
-        doc.db_set({"status": "Expired", "last_error": "Omisell refused access"}, update_modified=False)
-    except RateLimited as e:
-        doc.db_set("last_error", f"Rate limited, retry in {e.retry_after}s", update_modified=False)
-    except OmisellError as e:
-        doc.db_set({"status": "Error", "last_error": str(e)[:140]}, update_modified=False)
+    except Exception as e:
+        _record_failure(doc, e)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -256,5 +286,9 @@ def sync_all():
     if not frappe.db.table_exists(DT):
         return
     for name in frappe.get_all(DT, filters={"status": ["in", ["Connected", "Error"]]}, pluck="name"):
-        _sync(frappe.get_doc(DT, name))
-        frappe.db.commit()
+        try:  # one broken connection must not stop the others
+            _sync(frappe.get_doc(DT, name))
+            frappe.db.commit()
+        except Exception:
+            frappe.db.rollback()
+            frappe.log_error(title=f"Omisell sync failed: {name}", message=frappe.get_traceback())

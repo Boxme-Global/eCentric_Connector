@@ -13,7 +13,9 @@ TikTok app token, which the public Omisell API does not expose.
 3. The brand ticks the shops to sync (`save_shops`). TikTok shops are matched by Omisell
    `external_id` = `TikTok Shop.tiktok_shop_id`; the match is written to `TikTok Shop.omisell_shop_id`.
 4. `sync_all` runs every 30 minutes: shop list + product count per selected shop. 401 → status
-   `Expired`, 429 → wait for the next run.
+   `Expired`, 429 → wait for the next run. Any other error marks that connection `Error` (logged) and the run moves on
+   to the next connection. If the first shop read fails right after consent, the token is kept and the
+   brand lands on the Connections tab with the error.
 5. `disconnect` clears the tokens and the shop mapping; synced figures stay.
 
 ## Access
@@ -28,6 +30,7 @@ TikTok app token, which the public Omisell API does not expose.
 | Key | Meaning |
 | --- | --- |
 | `omisell_mock` | `1` (default): no call to Omisell, fixtures only |
+| `omisell_mock_orgs` | while mock is on, only these CRM Organizations (comma-separated test brands) may connect; every other brand sees the connection as not open yet |
 | `omisell_client_id`, `omisell_client_secret` | merchant-connect client (from Omisell) |
 | `omisell_authorize_url`, `omisell_token_url` | merchant-connect endpoints (from Omisell) |
 

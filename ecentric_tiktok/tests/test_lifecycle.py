@@ -39,6 +39,18 @@ class ValidateTests(unittest.TestCase):
         _, err = L.validate_cfg(cfg_with("SHIPPED", zns_template="518204", zns_params={"a": "bad"}), TPL)
         self.assertTrue(any("parameter source" in e for e in err))
 
+    def test_image_only_a_site_file(self):
+        clean, err = L.validate_cfg(cfg_with("APPROVED", image="/files/promo 1.JPG"), TPL)
+        self.assertEqual(err, [])
+        self.assertEqual(clean["steps"]["APPROVED"]["image"], "/files/promo 1.JPG")
+        for bad in ("https://evil.example/a.jpg", "/private/files/a.jpg", "/files/a.pdf", "/files/../x.png",
+                    "//evil.example/files/a.png"):
+            clean, err = L.validate_cfg(cfg_with("APPROVED", image=bad), TPL)
+            self.assertTrue(any("image must be" in e for e in err), bad)
+            self.assertEqual(clean["steps"]["APPROVED"]["image"], "")
+        clean, _ = L.validate_cfg(cfg_with("APPROVED"), TPL)
+        self.assertEqual(clean["steps"]["APPROVED"]["image"], "")
+
     def test_garbage_input_falls_back_to_defaults(self):
         clean, _ = L.validate_cfg("not a dict", TPL)
         self.assertFalse(clean["enabled"])
@@ -87,6 +99,14 @@ class JobTests(unittest.TestCase):
         job = L.make_job("SHIPPED", self.member, "K1", L.JOB_ZNS, None, step, v, "s")
         self.assertEqual(json.loads(job["rendered_text"]), {"customer_name": "Vinh", "tracking_no": "GHN1"})
         self.assertEqual((job["status"], job["zns_template_id"], job["sender"]), ("Waiting Channel", "518204", None))
+
+    def test_image_goes_on_zalo_jobs_only(self):
+        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn")
+        step = dict(cfg_with("SHIPPED")["steps"]["SHIPPED"], image="/files/a.png", zns_template="518204")
+        self.assertEqual(L.make_job("SHIPPED", self.member, "K1", L.JOB_ZALO, "S1", step, v, "s")["image"], "/files/a.png")
+        self.assertIsNone(L.make_job("SHIPPED", self.member, "K1", L.JOB_ZNS, None, step, v, "s")["image"])
+        no_img = cfg_with("SHIPPED")["steps"]["SHIPPED"]
+        self.assertIsNone(L.make_job("SHIPPED", self.member, "K1", L.JOB_ZALO, "S1", no_img, v, "s")["image"])
 
     def test_unknown_braces_stay_as_typed(self):
         self.assertEqual(L.render("a {ho_ten} {zzz}", {"ho_ten": "V"}), "a V {zzz}")

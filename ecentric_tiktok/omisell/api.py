@@ -4,10 +4,13 @@ Who may do what:
 - Brand Portal User with a User Permission on the CRM Organization: see, connect, pick shops,
   sync and disconnect that organization's connection.
 - KOC Manager / KOC User / KOC Viewer / System Manager: see every connection, change nothing.
-Tokens never leave the server. Mock mode (the default until Omisell gives eCentric a
-merchant-connect client) skips Omisell entirely and reads fixtures; while it is on, only the
-organizations listed in site config `omisell_mock_orgs` (test brands) may connect, so a real
-brand never gets a demo connection.
+Connection path (same as OmiCare): OAuth 2.1 on Omisell's MCP server (mcp.omisell.com) with
+PKCE and offline_access, then MCP tools. The OAuth client is registered once by a System Manager
+(`register_client`, RFC 7591). Omisell rotates the refresh token on every refresh and revokes the
+whole grant if an old one is replayed, so refreshes run under a row lock and commit at once.
+Tokens never leave the server. Mock mode (site config `omisell_mock`, default 1) skips Omisell
+and reads fixtures; while it is on, only the organizations listed in `omisell_mock_orgs` (test
+brands) may connect, so a real brand never gets a demo connection.
 """
 import json
 from urllib.parse import urlencode
@@ -17,14 +20,20 @@ import time
 import frappe
 from frappe import _
 
+from .. import mcp_oauth
 from . import connect
-from .client import AuthExpired, MockTransport, OmisellClient, OmisellError, RateLimited
+from .client import AuthExpired, BusinessRequired, MockTransport, OmisellClient, OmisellError, RateLimited
 
 DT = "Omisell Connection"
 INTERNAL = ("System Manager", "KOC Manager", "KOC User", "KOC Viewer")
 BRAND_ROLE = "Brand Portal User"
 SETTINGS_URL = "/brand/settings?tab=connections"
 STATE_CACHE = "ecentric_tiktok:omisell_state:"
+PROVIDER = "omisell"
+CALLBACK = "/api/method/ecentric_tiktok.omisell.api.oauth_callback"
+CLIENT_KEY = "ecentric_tiktok_omisell_client_id"  # DefaultValue (global); secret in __Auth
+CLIENT_SECRET_REF = (DT, "__mcp_client__", "client_secret")
+EXPIRY_MARGIN_S = 60
 
 
 def _conf(key, default=None):
@@ -32,7 +41,45 @@ def _conf(key, default=None):
 
 
 def is_mock():
-    return bool(int(_conf("omisell_mock", 1) or 0)) or not _conf("omisell_client_id")
+    return bool(int(_conf("omisell_mock", 1) or 0))
+
+
+def _callback_url():
+    return frappe.utils.get_url(CALLBACK)
+
+
+def _oauth_client():
+    """(client_id, client_secret) registered for this site, or (None, None)."""
+    cid = _conf("omisell_client_id") or frappe.db.get_global(CLIENT_KEY)
+    if not cid:
+        return None, None
+    secret = _conf("omisell_client_secret") or _decrypt(*CLIENT_SECRET_REF) or ""
+    return cid, secret
+
+
+def _decrypt(doctype, name, field):
+    from frappe.utils.password import get_decrypted_password
+    return get_decrypted_password(doctype, name, field, raise_exception=False)
+
+
+def _encrypt(doctype, name, value, field):
+    from frappe.utils.password import set_encrypted_password
+    set_encrypted_password(doctype, name, value, field)
+
+
+@frappe.whitelist(methods=["POST"])
+def register_client():
+    """System Manager, once per site: register eCentric as an OAuth client of Omisell's MCP server."""
+    if "System Manager" not in frappe.get_roles(frappe.session.user):
+        frappe.throw(_("Only a System Manager can register the Omisell client."), frappe.PermissionError)
+    cid, _secret = _oauth_client()
+    if cid:
+        return {"client_id": cid, "registered": False}
+    body = mcp_oauth.register_client(PROVIDER, _callback_url())
+    frappe.db.set_global(CLIENT_KEY, body["client_id"])
+    _encrypt(CLIENT_SECRET_REF[0], CLIENT_SECRET_REF[1], body["client_secret"], CLIENT_SECRET_REF[2])
+    frappe.db.commit()
+    return {"client_id": body["client_id"], "registered": True}
 
 
 def _ctx():
@@ -94,9 +141,44 @@ def _view(doc):
 
 
 def _client(doc):
-    token = doc.get_password("access_token", raise_exception=False)
-    transport = MockTransport() if is_mock() else None
-    return OmisellClient(token, transport=transport, min_gap=0 if is_mock() else 2.0)
+    if is_mock():
+        token = doc.get_password("access_token", raise_exception=False)
+        return OmisellClient(token, transport=MockTransport(), business_id=doc.business_id or None, min_gap=0)
+    if not doc.get_password("refresh_token", raise_exception=False):
+        raise AuthExpired("No Omisell token")
+    return OmisellClient(lambda force: fresh_access_token(doc.name, force), business_id=doc.business_id or None)
+
+
+def fresh_access_token(name, force=False):
+    """A usable access token, refreshed under a row lock and committed at once: Omisell rotates the
+    refresh token and revokes the grant if an old one is replayed, so a refreshed pair must never be
+    rolled back or refreshed twice. force=True: the server refused the current token."""
+    frappe.db.sql(f"select name from `tab{DT}` where name=%s for update", name)
+    doc = frappe.get_doc(DT, name)
+    access = doc.get_password("access_token", raise_exception=False)
+    expires = frappe.utils.get_datetime(doc.token_expires_at) if doc.token_expires_at else None
+    margin = frappe.utils.add_to_date(frappe.utils.now_datetime(), seconds=EXPIRY_MARGIN_S)
+    if access and expires and expires > margin and not force:
+        return access
+    refresh = doc.get_password("refresh_token", raise_exception=False)
+    if not refresh:
+        raise AuthExpired("No Omisell refresh token")
+    cid, secret = _oauth_client()
+    tok = mcp_oauth.post_token(PROVIDER, cid, secret, {"grant_type": "refresh_token", "refresh_token": refresh})
+    fields = _token_fields(tok, keep_refresh=refresh)
+    # Written field by field (not doc.save) so the caller's copy of the doc can still be saved.
+    _encrypt(DT, name, fields["access_token"], "access_token")
+    _encrypt(DT, name, fields["refresh_token"], "refresh_token")
+    frappe.db.set_value(DT, name, "token_expires_at", fields["token_expires_at"], update_modified=False)
+    frappe.db.commit()
+    return fields["access_token"]
+
+
+def _token_fields(tok, keep_refresh=""):
+    return {"access_token": tok["access_token"],
+            # A server that does not rotate leaves the old refresh token valid (RFC 6749 6).
+            "refresh_token": tok.get("refresh_token") or keep_refresh,
+            "token_expires_at": frappe.utils.add_to_date(None, seconds=int(tok.get("expires_in") or 3600))}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -122,28 +204,28 @@ def start_connect(organization):
     nonce = secrets.token_hex(8)
     state = connect.sign_state(ctx["user"], organization, frappe.local.conf.get("encryption_key") or frappe.local.site,
                                time.time(), nonce)
-    frappe.cache().set_value(STATE_CACHE + nonce, 1, expires_in_sec=connect.STATE_TTL_SECONDS)
-    callback = frappe.utils.get_url("/api/method/ecentric_tiktok.omisell.api.oauth_callback")
+    verifier, challenge = mcp_oauth.new_pkce()
+    # The PKCE verifier stays on the server, keyed by the one-time nonce of the signed state.
+    frappe.cache().set_value(STATE_CACHE + nonce, verifier, expires_in_sec=connect.STATE_TTL_SECONDS)
     if is_mock():
-        return {"url": callback + "?" + urlencode({"code": "MOCK", "state": state}), "mock": True}
-    return {"url": connect.authorize_url(_conf("omisell_authorize_url"), _conf("omisell_client_id"), callback, state)}
+        return {"url": _callback_url() + "?" + urlencode({"code": "MOCK", "state": state}), "mock": True}
+    cid, _secret = _oauth_client()
+    if not cid:
+        frappe.throw(_("The Omisell connection is not open yet."), frappe.ValidationError)
+    return {"url": mcp_oauth.authorize_url(PROVIDER, cid, _callback_url(), state, challenge)}
 
 
-def _exchange(code):
-    """Swap the merchant-connect code for a token. Field names follow standard OAuth (unconfirmed)."""
+def _exchange(code, verifier):
+    """Swap the consent code for tokens (PKCE). A refresh token is required (offline_access)."""
     if is_mock():
-        return {"access_token": "mock-" + secrets.token_hex(8), "refresh_token": "", "expires_in": 86400,
-                "business_id": "501", "country": "VN"}
-    import requests
-    r = requests.post(_conf("omisell_token_url"), timeout=20, data={
-        "grant_type": "authorization_code", "code": code, "client_id": _conf("omisell_client_id"),
-        "client_secret": _conf("omisell_client_secret"),
-        "redirect_uri": frappe.utils.get_url("/api/method/ecentric_tiktok.omisell.api.oauth_callback")})
-    body = r.json() if r.content else {}
-    data = body.get("data") if isinstance(body.get("data"), dict) else body
-    if r.status_code != 200 or not data.get("access_token"):
-        raise OmisellError(body.get("messages") or body.get("error_description") or f"HTTP {r.status_code}")
-    return data
+        return {"access_token": "mock-" + secrets.token_hex(8), "refresh_token": "", "expires_in": 86400}
+    cid, secret = _oauth_client()
+    tok = mcp_oauth.post_token(PROVIDER, cid, secret, {
+        "grant_type": "authorization_code", "code": code, "redirect_uri": _callback_url(),
+        "code_verifier": verifier})
+    if not tok.get("refresh_token"):
+        raise OmisellError("Omisell gave no refresh token (offline_access missing).")
+    return tok
 
 
 def _redirect(params):
@@ -152,8 +234,10 @@ def _redirect(params):
 
 
 @frappe.whitelist(methods=["GET"])
-def oauth_callback(code=None, state=None, error=None):
+def oauth_callback(code=None, state=None, error=None, iss=None, **kwargs):
     ctx = _ctx()
+    if iss and iss.rstrip("/") != mcp_oauth.endpoints(PROVIDER)["issuer"]:
+        return _redirect({"omisell": "invalid"})
     if error or not code:
         return _redirect({"omisell": "cancelled"})
     try:
@@ -162,24 +246,24 @@ def oauth_callback(code=None, state=None, error=None):
     except ValueError:
         return _redirect({"omisell": "invalid"})
     cache = frappe.cache()
-    if not cache.get_value(STATE_CACHE + nonce):
+    verifier = cache.get_value(STATE_CACHE + nonce)
+    if not verifier:
         return _redirect({"omisell": "invalid"})
     cache.delete_value(STATE_CACHE + nonce)
     _require_manage(ctx, org)
     try:
-        tok = _exchange(code)
+        tok = _exchange(code, verifier)
     except Exception:
         frappe.log_error(title="Omisell connect failed", message=frappe.get_traceback())
         return _redirect({"omisell": "failed"})
-    business = str(tok.get("business_id") or "")
-    name = frappe.db.get_value(DT, {"organization": org, "business_id": business}, "name")
+    # One grant per brand organization: a new consent replaces the old grant (and its business).
+    name = frappe.db.get_value(DT, {"organization": org}, "name", order_by="modified desc")
     doc = frappe.get_doc(DT, name) if name else frappe.new_doc(DT)
     doc.update({
-        "organization": org, "business_id": business, "country": tok.get("country") or "",
-        "business_name": tok.get("business_name") or frappe.db.get_value("CRM Organization", org, "organization_name") or org,
-        "status": "Connected", "access_token": tok["access_token"], "refresh_token": tok.get("refresh_token") or "",
-        "token_expires_at": frappe.utils.add_to_date(None, seconds=int(tok.get("expires_in") or 86400)),
-        "connected_by": ctx["user"], "connected_at": frappe.utils.now_datetime(), "last_error": "",
+        "organization": org, "business_id": "", "country": "",
+        "business_name": frappe.db.get_value("CRM Organization", org, "organization_name") or org,
+        "status": "Connected", "connected_by": ctx["user"], "connected_at": frappe.utils.now_datetime(),
+        "last_error": "", **_token_fields(tok),
     })
     doc.save(ignore_permissions=True)
     frappe.db.commit()  # keep the token even if reading the shop list fails below
@@ -193,11 +277,34 @@ def oauth_callback(code=None, state=None, error=None):
     return _redirect({"omisell": "shops", "connection": doc.name})
 
 
+def _read_shops(doc, client):
+    """The grant's shops. A grant over several businesses names none: try each VN business and keep
+    the first that answers (OmiCare does the same); the business is saved on the connection."""
+    try:
+        return client.shops()
+    except BusinessRequired as e:
+        for b in e.businesses:
+            if (b.get("country") or "VN") != "VN":
+                continue
+            client.business_id = str(b.get("business_id") or b.get("id") or "")
+            try:
+                shops = client.shops()
+            except AuthExpired:
+                raise
+            except OmisellError:
+                continue
+            doc.business_id = client.business_id
+            doc.business_name = b.get("name") or b.get("business_name") or doc.business_name
+            doc.country = "VN"
+            return shops
+        raise OmisellError("No Vietnam business in this Omisell access has shops.")
+
+
 def _refresh_shops(doc, keep_selection=True):
     client = _client(doc)
     old = connect.loads_shops(doc.shops_json)
     selected = [s["id"] for s in old if s.get("selected")] if keep_selection and old else None
-    shops = connect.match_shops(client.shops(), _tiktok_shop_ids(doc.organization), selected)
+    shops = connect.match_shops(_read_shops(doc, client), _tiktok_shop_ids(doc.organization), selected)
     for s in shops:
         if s["selected"]:
             s["product_count"] = client.product_count(s["id"])

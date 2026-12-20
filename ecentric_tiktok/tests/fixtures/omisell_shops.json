@@ -1,4 +1,4 @@
-{"count": 3, "next": null, "previous": null, "results": [
+{"stores": [
  {"id": 9101, "name": "Demo Brand Official", "platform": "tiktokshop", "platform_label": "TikTok Shop", "business_id": 501, "country": "VN", "external_id": "7495000000000000001"},
  {"id": 9102, "name": "Demo Brand Mall", "platform": "tiktokshop", "platform_label": "TikTok Shop", "business_id": 501, "country": "VN", "external_id": "7495000000000000002"},
  {"id": 9103, "name": "Demo Brand Shopee", "platform": "shopee", "platform_label": "Shopee", "business_id": 501, "country": "VN", "external_id": "880000001"}

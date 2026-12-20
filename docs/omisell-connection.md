@@ -1,39 +1,51 @@
 # Omisell connection (brand portal)
 
 A brand connects its own Omisell account from the brand portal (Settings → Connections). eCentric
-reads shops, products and stock; it never writes to Omisell. This is unrelated to the shared
-TikTok app token, which the public Omisell API does not expose.
+reads shops and products; it never writes to Omisell. This is unrelated to the shared TikTok app
+token, which Omisell does not expose.
+
+The path is the one OmiCare (Boxme-Global/omicare) uses: OAuth 2.1 on Omisell's MCP server, then
+MCP `tools/call`. Server metadata: `https://mcp.omisell.com/.well-known/oauth-authorization-server`
+(open dynamic client registration, PKCE S256, `client_secret_basic`, `offline_access`).
+Shared code for any MCP OAuth system: `ecentric_tiktok/mcp_oauth.py` (`PROVIDERS` has Omisell and
+Boxme `mcp-seller.boxme.asia`; only Omisell is wired to a page so far).
 
 ## Flow
 
+0. Once per site, a System Manager calls `register_client` (POST). It registers "eCentric" with
+   the callback below and stores the client id (global default) and secret (encrypted).
+   Site config `omisell_client_id` / `omisell_client_secret` override it.
 1. `start_connect(organization)` returns Omisell's consent URL with a signed, one-time `state`
-   (bound to the user and organization, valid 10 minutes).
-2. Omisell redirects to `oauth_callback(code, state)`. We check the state, swap the code for a
-   `Merchant` token and store it in the `Omisell Connection` DocType (Password fields).
-3. The brand ticks the shops to sync (`save_shops`). TikTok shops are matched by Omisell
-   `external_id` = `TikTok Shop.tiktok_shop_id`; the match is written to `TikTok Shop.omisell_shop_id`.
-4. `sync_all` runs every 30 minutes: shop list + product count per selected shop. 401 → status
-   `Expired`, 429 → wait for the next run. Any other error marks that connection `Error` (logged) and the run moves on
-   to the next connection. If the first shop read fails right after consent, the token is kept and the
-   brand lands on the Connections tab with the error.
-5. `disconnect` clears the tokens and the shop mapping; synced figures stay.
+   (user + organization, 10 minutes) and a PKCE challenge; the verifier stays in the server cache.
+2. Omisell redirects to `oauth_callback(code, state, iss)`. We check `iss`, the state and the
+   nonce, swap the code + verifier for tokens (a refresh token is required) and store them in the
+   `Omisell Connection` DocType (Password fields). One connection per organization.
+3. Shops: MCP `list_stores`. A grant over several businesses answers `business_required`; we try
+   each VN business and keep the first with shops (saved as `business_id`). The brand ticks shops
+   (`save_shops`); TikTok shops match on `external_id` = `TikTok Shop.tiktok_shop_id`, written to
+   `TikTok Shop.omisell_shop_id`. Product count: `list_product_stores` (active listings, max 200).
+4. Tokens: access ~1 h. `fresh_access_token` refreshes 60 s before expiry, or after a 401, under a
+   row lock, and commits at once: Omisell rotates the refresh token on every refresh and revokes the
+   whole grant if an old one is replayed. `invalid_grant` / 401 after refresh → status `Expired`.
+5. `sync_all` every 30 minutes; 429 → wait for the next run; any other error marks that connection
+   `Error` (logged) and the run moves on.
+6. `disconnect` clears the tokens and the shop mapping; synced figures stay.
 
 ## Access
 
 | Who | See | Change |
 | --- | --- | --- |
 | Brand Portal User with a User Permission on the organization | own organization | yes |
-| KOC Manager / KOC User / KOC Viewer / System Manager | all | no |
+| KOC Manager / KOC User / KOC Viewer / System Manager | all | no (System Manager: `register_client`) |
 
 ## Site config
 
 | Key | Meaning |
 | --- | --- |
-| `omisell_mock` | `1` (default): no call to Omisell, fixtures only |
-| `omisell_mock_orgs` | while mock is on, only these CRM Organizations (comma-separated test brands) may connect; every other brand sees the connection as not open yet |
-| `omisell_client_id`, `omisell_client_secret` | merchant-connect client (from Omisell) |
-| `omisell_authorize_url`, `omisell_token_url` | merchant-connect endpoints (from Omisell) |
+| `omisell_mock` | `1` (default): no call to Omisell, fixtures only. Set `0` to go live |
+| `omisell_mock_orgs` | while mock is on, only these CRM Organizations (comma-separated test brands) may connect |
+| `omisell_client_id`, `omisell_client_secret` | optional override of the registered client |
 
-The token request uses standard OAuth field names; confirm them with Omisell before turning mock off.
-Rate limit: Omisell allows 100 requests per minute per seller account, shared with the seller's other
-integrations; the client keeps a 2-second gap.
+Callback to register: `https://<site>/api/method/ecentric_tiktok.omisell.api.oauth_callback`.
+Rate: Omisell counts calls per grant (OmiCare budgets 35 background calls a minute); the client
+keeps a 2-second gap and stops on 429.

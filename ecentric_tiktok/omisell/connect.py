@@ -3,10 +3,8 @@ import base64
 import hashlib
 import hmac
 import json
-from urllib.parse import urlencode
 
 STATE_TTL_SECONDS = 600
-SCOPES = "read_order read_product read_store"
 SECRET_FIELDS = ("access_token", "refresh_token")
 
 
@@ -38,12 +36,6 @@ def verify_state(state, user, secret, now):
     if int(exp) < int(now):
         raise ValueError("state expired")
     return nonce, _unb64(org_b64)
-
-
-def authorize_url(base, client_id, redirect_uri, state, scope=SCOPES):
-    sep = "&" if "?" in base else "?"
-    return base + sep + urlencode({"response_type": "code", "client_id": client_id,
-                                   "redirect_uri": redirect_uri, "state": state, "scope": scope})
 
 
 def match_shops(omisell_shops, tiktok_shop_ids, selected=None):

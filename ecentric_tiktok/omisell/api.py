@@ -8,9 +8,10 @@ Connection path (same as OmiCare): OAuth 2.1 on Omisell's MCP server (mcp.omisel
 PKCE and offline_access, then MCP tools. The OAuth client is registered once by a System Manager
 (`register_client`, RFC 7591). Omisell rotates the refresh token on every refresh and revokes the
 whole grant if an old one is replayed, so refreshes run under a row lock and commit at once.
-Tokens never leave the server. Mock mode (site config `omisell_mock`, default 1) skips Omisell
-and reads fixtures; while it is on, only the organizations listed in `omisell_mock_orgs` (test
-brands) may connect, so a real brand never gets a demo connection.
+Tokens never leave the server. Live mode is the default. Until the OAuth client is registered
+(Omisell must first allow our callback host) nobody can connect: the portal says so. Mock mode
+(site config `omisell_mock` = 1) skips Omisell and reads fixtures; while it is on, only the
+organizations listed in `omisell_mock_orgs` (test brands) may connect.
 """
 import json
 from urllib.parse import urlencode
@@ -41,7 +42,7 @@ def _conf(key, default=None):
 
 
 def is_mock():
-    return bool(int(_conf("omisell_mock", 1) or 0))
+    return bool(int(_conf("omisell_mock", 0) or 0))
 
 
 def _callback_url():
@@ -107,8 +108,15 @@ def _is_brand_admin(ctx, org):
     return ctx["brand"] and org in ctx["orgs"]
 
 
+def _is_ready():
+    """Live mode needs a registered OAuth client; mock mode is open to the test brands only."""
+    return is_mock() or bool(_oauth_client()[0])
+
+
 def _can_manage(ctx, org):
-    return _is_brand_admin(ctx, org) and (not is_mock() or org in _mock_orgs())
+    if not _is_brand_admin(ctx, org):
+        return False
+    return org in _mock_orgs() if is_mock() else _is_ready()
 
 
 def _require_manage(ctx, org):
@@ -192,6 +200,7 @@ def get_status(organization=None):
                                        "status": ["!=", "Disconnected"]}, pluck="name")
     return {
         "mock": is_mock(),
+        "ready": _is_ready(),
         "organizations": [{"name": o, "can_manage": _can_manage(ctx, o)} for o in sorted(set(orgs))],
         "connections": [_view(frappe.get_doc(DT, n)) for n in rows],
     }

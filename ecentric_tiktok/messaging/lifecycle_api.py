@@ -73,25 +73,37 @@ def zns_template_save(template_id, name, status="pending", params=None, preview_
     return {"saved": template_id}
 
 
-STALE_SECONDS = 180  # the eCentric Inbox bridge sends a heartbeat every 30 s
+# The eCentric Inbox bridge (2.1+) sends a heartbeat every 5 minutes (at most 8) while the send window is open and
+# every 30 minutes outside it: a nick counts as not running after 10 minutes (open; same as the lease sweep) or
+# 35 minutes (closed) without one. "Offline" is only the sweep's mark for a late heartbeat, so the age decides.
+STALE_OPEN_SECONDS = 600
+STALE_CLOSED_SECONDS = 2100
 ZALO_STATE_TEXT = {"ready": "Sẵn sàng", "partial": "Một phần nick sẵn sàng", "no_nick": "Chưa có nick",
                    "all_off": "Chờ bật nick", "bridge_down": "Không máy nào gửi tín hiệu"}
 
 
-def zalo_personal_state(senders, now):
+def send_window_open(start, end, now):
+    """Same rule as the CRM bridge scripts: a window whose end is before its start runs over midnight."""
+    start, end, hhmm = str(start or "08:00")[:5], str(end or "21:00")[:5], now.strftime("%H:%M")
+    return (start <= hhmm < end) if start <= end else (hhmm >= start or hhmm < end)
+
+
+def zalo_personal_state(senders, now, window_open=True):
     """Status of the Zalo personal channel from KOC Sender Account rows (same rule as CRM koc_ops_zalo_senders).
-    ready: every turned-on nick is Online with a heartbeat in the last 3 minutes; partial: some are;
+    ready: every turned-on nick has a fresh heartbeat and is not Disconnected; partial: some have;
     no_nick: the bridge never reported a nick; all_off: nicks reported but none turned on (new nicks arrive off);
-    bridge_down: turned-on nicks exist but none is Online with a fresh heartbeat. Returns (state, active, active_ok)."""
+    bridge_down: turned-on nicks exist but none is running. Returns (state, active, active_ok)."""
+    limit = STALE_OPEN_SECONDS if window_open else STALE_CLOSED_SECONDS
+
     def fresh(s):
         hb = s.get("last_heartbeat_at")
         if not hb:
             return False
         if isinstance(hb, str):
             hb = dt.datetime.fromisoformat(hb[:19])
-        return (now - hb).total_seconds() <= STALE_SECONDS
+        return (now - hb).total_seconds() <= limit
     active = [s for s in senders if s.get("is_active")]
-    ok = [s for s in active if s.get("health") == "Online" and fresh(s)]
+    ok = [s for s in active if s.get("health") != "Disconnected" and fresh(s)]
     if not senders:
         state = "no_nick"
     elif not active:
@@ -218,7 +230,10 @@ def channels():
             continue
         st, summary, info, needs = "ready", "", [], []
         if code == "ZALO_PERSONAL":
-            st, n_on, n_ok = zalo_personal_state(senders, now)
+            win = frappe.db.get_value("KOC Settings", "KOC Settings", ["msg_send_window_start", "msg_send_window_end"],
+                                      as_dict=True) or {}
+            st, n_on, n_ok = zalo_personal_state(senders, now, send_window_open(
+                win.get("msg_send_window_start"), win.get("msg_send_window_end"), now))
             summary = f"{n_ok}/{n_on} nick sẵn sàng · {friends} KOC là bạn" if n_on else ZALO_STATE_TEXT[st]
             info = [["Tình trạng", ZALO_STATE_TEXT[st]], ["Nick báo về", str(len(senders))],
                     ["Nick đang bật", str(n_on)], ["KOC là bạn", str(friends)]]

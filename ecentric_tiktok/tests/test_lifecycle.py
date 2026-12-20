@@ -156,6 +156,16 @@ class ZaloPersonalStateTests(unittest.TestCase):
         self.assertEqual(st([on, stale], NOW), ("partial", 2, 1))
         self.assertEqual(st([on, dict(on, is_active=0)], NOW), ("ready", 1, 1))
 
+    def test_stale_follows_bridge_cadence(self):
+        from ecentric_tiktok.messaging.lifecycle_api import send_window_open, zalo_personal_state as st
+        late = {"is_active": 1, "health": "Offline", "last_heartbeat_at": "2026-12-19 09:52:00"}  # 8 min, sweep mark
+        self.assertEqual(st([late], NOW, True)[0], "ready")
+        self.assertEqual(st([dict(late, last_heartbeat_at="2026-12-19 09:49:00")], NOW, True)[0], "bridge_down")
+        self.assertEqual(st([dict(late, last_heartbeat_at="2026-12-19 09:31:00")], NOW, False)[0], "ready")
+        self.assertEqual(st([dict(late, last_heartbeat_at="2026-12-19 09:20:00")], NOW, False)[0], "bridge_down")
+        self.assertTrue(send_window_open("08:00", "21:00", NOW))
+        self.assertFalse(send_window_open("08:00", "21:00", NOW.replace(hour=22)))
+        self.assertTrue(send_window_open("20:00", "02:00", NOW.replace(hour=1)))
 
 class ChannelStateTests(unittest.TestCase):
     def test_old_or_superseded_errors_do_not_mark_the_channel(self):

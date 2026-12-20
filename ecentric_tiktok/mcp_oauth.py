@@ -167,13 +167,12 @@ def tool_data(body, name, label):
 
 def call_tool(provider, name, arguments, token, http=None, timeout=TIMEOUT_S):
     """One tool call. `token(force)` returns an access token; force=True after a 401 (refresh)."""
-    http = http or _http()
     label = PROVIDERS[provider]["label"]
     url = endpoints(provider)["mcp"]
 
     def post(tok):
         try:
-            return http.post(url, timeout=timeout, json={
+            return (http or _http()).post(url, timeout=timeout, json={
                 "jsonrpc": "2.0", "id": next(_ids), "method": "tools/call",
                 "params": {"name": name, "arguments": arguments}},
                 headers={"Authorization": f"Bearer {tok}", "MCP-Protocol-Version": PROTOCOL_VERSION,

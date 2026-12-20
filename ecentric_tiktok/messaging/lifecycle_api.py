@@ -44,6 +44,9 @@ def lifecycle_get():
 def lifecycle_save(cfg):
     _require_ops()
     clean, errors = L.validate_cfg(L._json(cfg, {}), L.template_map())
+    for ev, step in clean["steps"].items():
+        if step.get("image") and not frappe.db.exists("File", {"file_url": step["image"], "is_private": 0}):
+            errors.append(f"{ev}: image not found on this site, upload it again")
     if errors:
         frappe.throw("; ".join(errors[:5]))
     old = L.load_cfg()

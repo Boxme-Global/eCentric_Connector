@@ -39,6 +39,9 @@ NEXT_STEP = {"REGISTERED": "Chờ eCentric duyệt", "APPROVED": "Chờ nhận m
              "RECEIVED": "Quay và đăng video", "VIDEO_SUBMITTED": "Chờ nghiệm thu", "DUE_SOON": "Nộp link video",
              "OVERDUE": "Nộp link video"}
 JOB_ZALO, JOB_ZNS = "Zalo", "Zalo ZNS"
+# Zalo personal steps may carry one image (sent with the text as its caption). Only a public File that Ops
+# uploaded on this site: a site path under /files/, never a link to another host or a private file.
+IMAGE_RE = re.compile(r"^/files/[^/?#]+\.(jpe?g|png|webp|gif)$", re.IGNORECASE)
 
 
 def _json(v, default):
@@ -55,7 +58,8 @@ def _json(v, default):
 def default_cfg():
     return {"enabled": False, "enabled_from": "", "only_creators": [], "video_deadline_days": 5,
             "test_creators": ["TEMP-revihay6", "TEMP-pho_lau_nhe"], "stage_map": dict(DEFAULT_STAGE_MAP),
-            "steps": {e: {"enabled": False, "texts": {"zalo_personal": []}, "zns_template": "", "zns_params": {}}
+            "steps": {e: {"enabled": False, "texts": {"zalo_personal": []}, "zns_template": "", "zns_params": {},
+                          "image": ""}
                       for e in EVENTS}}
 
 
@@ -85,6 +89,10 @@ def validate_cfg(cfg, templates):
         tid = str(s.get("zns_template") or "")
         params = {str(k): str(v) for k, v in (s.get("zns_params") or {}).items()}
         enabled = bool(s.get("enabled"))
+        image = str(s.get("image") or "").strip()
+        if image and not IMAGE_RE.match(image):
+            errors.append(f"{ev}: image must be a JPG, PNG, WEBP or GIF uploaded on this site")
+            image = ""
         for ch, arr in texts.items():
             bad = {m for t in arr for m in re.findall(r"\{(\w+)\}", t) if m not in PLACEHOLDERS}
             if bad:
@@ -98,7 +106,7 @@ def validate_cfg(cfg, templates):
         if enabled and not texts.get("zalo_personal") and not tid:
             errors.append(f"{ev}: no template to send")
         steps[ev] = {"enabled": enabled, "texts": texts or {"zalo_personal": []}, "zns_template": tid,
-                     "zns_params": params}
+                     "zns_params": params, "image": image}
     out["steps"] = steps
     return out, errors
 
@@ -158,6 +166,7 @@ def make_job(event, member, creator_key, channel, sender, step, values, seed, ex
             "status": "Queued" if channel == JOB_ZALO else "Waiting Channel", "step": "first",
             "dedup_key": f"KMJ:LC:{member.get('name')}:{event}" + (f":{extra}" if extra else ""),
             "sender": sender, "rendered_text": text,
+            "image": (step.get("image") or None) if channel == JOB_ZALO else None,
             "zns_template_id": step.get("zns_template") if channel == JOB_ZNS else None}
 
 

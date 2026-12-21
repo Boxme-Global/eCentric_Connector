@@ -344,6 +344,7 @@ def load_recipients(campaign, creator_keys, wave=None, rules=None):
 
 
 def _build(campaign, source, send_mode, channels, tiktok_invite, include_consider, exclude, values, exclude_rules=None):
+    tiktok_invite = _invite_products(campaign, _json(tiktok_invite, None))
     keys, meta = _source_creators(campaign, _json(source, {}))
     rules = _rules(_json(exclude_rules, {}))
     recipients = load_recipients(campaign, keys, rules=rules)
@@ -363,15 +364,25 @@ def _build(campaign, source, send_mode, channels, tiktok_invite, include_conside
     return plan
 
 
+def _invite_products(campaign, inv):
+    """The wizard sends no product list: the invite offers the campaign's TikTok products."""
+    if not inv or not inv.get("enabled") or inv.get("product_ids"):
+        return inv
+    from ecentric_tiktok.affiliate import seller
+    pids = seller.campaign_product_ids(campaign)
+    if not pids:
+        frappe.throw(_("Add a TikTok product to the campaign before sending a TikTok invite."))
+    return dict(inv, product_ids=pids)
+
+
 def _invite_conflicts(plan):
     """TikTok conflicts for the attached invite (read-only); empty when TikTok is not configured."""
     inv = plan.get("tiktok_invite")
     if not inv or not inv["creators"]:
         return []
-    from ecentric_tiktok.affiliate import collab
-    from ecentric_tiktok.affiliate.im import get_client
+    from ecentric_tiktok.affiliate import collab, seller
     try:
-        found = collab.check_conflicts(get_client(), [c["open_id"] for c in inv["creators"]],
+        found = collab.check_conflicts(seller.client_for_campaign(plan["campaign"]), [c["open_id"] for c in inv["creators"]],
                                        [str(p) for p in inv["config"].get("product_ids") or []])
     except Exception as exc:  # TikTok down / 429: the review still works, the UI shows the warning
         inv["conflict_error"] = str(exc)[:200]
@@ -593,8 +604,7 @@ def _default_values(campaign, values):
 
 def _start_invite(plan, wave):
     """Create the TikTok invitation with WS2 collab: writes only when KOC Settings.mock_mode is off."""
-    from ecentric_tiktok.affiliate import collab
-    from ecentric_tiktok.affiliate.im import get_client
+    from ecentric_tiktok.affiliate import collab, seller
     inv = plan["tiktok_invite"]
     cfg = inv["config"]
     if int(frappe.db.get_single_value("KOC Settings", "mock_mode") or 0):
@@ -607,7 +617,10 @@ def _start_invite(plan, wave):
                              fields=["name", "status", "tiktok_creator_open_id", "tiktok_product_ids",
                                      "tiktok_target_collaboration_id", "tiktok_invite_key", "tiktok_invite_link"],
                              limit_page_length=0)
-    client = get_client(allow_write=True)
+    try:
+        client = seller.client_for_campaign(plan["campaign"], allow_write=True)
+    except (seller.ShopTokenMissing, seller.ShopTokenExpired) as exc:
+        frappe.throw(_("The campaign's TikTok shop has no valid seller token yet: {0}").format(str(exc)))
     try:
         cplan = collab.preview(client, plan["campaign"], inv["creators"], products, end_time,
                                cfg.get("contact_email") or "", open_invites=collab.open_invites_from_offers(offers),

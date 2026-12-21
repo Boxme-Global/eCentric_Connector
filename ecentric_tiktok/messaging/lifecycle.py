@@ -52,7 +52,7 @@ NEXT_STEP = {"REGISTERED": "Chờ eCentric duyệt", "APPROVED": "Chờ nhận m
              "RECEIVED": "Quay và đăng video", "VIDEO_SUBMITTED": "Chờ nghiệm thu", "DUE_SOON": "Nộp link video",
              "OVERDUE": "Nộp link video", "REJECTED": "Xem chương trình khác", "COMPLETED": "Chờ thanh toán hoa hồng"}
 # One status line per event, so a single generic ZNS template ("status update") can serve every step.
-STATUS = {"REGISTERED": "Đã nhận đăng ký", "APPROVED": "Đã duyệt", "REJECTED": "Chưa phù hợp",
+STATUS = {"REGISTERED": "Đã nhận đăng ký", "APPROVED": "Đã duyệt", "SAMPLE_ADDRESS": "Chờ địa chỉ nhận mẫu", "REJECTED": "Chưa phù hợp",
           "SHIPPED": "Đã gửi mẫu", "RECEIVED": "Đã nhận mẫu", "VIDEO_SUBMITTED": "Đã nhận video",
           "COMPLETED": "Hoàn thành", "DUE_SOON": "Sắp đến hạn đăng video", "OVERDUE": "Quá hạn đăng video"}
 JOB_ZALO, JOB_ZNS = "Zalo", "Zalo ZNS"

@@ -1,4 +1,4 @@
-"""Seller authorization for the shared TikTok app, received on eCentric's own Redirect URL (/tiktok-callback).
+"""Seller authorization for the shared TikTok app, per brand, received on eCentric's own Redirect URL (/tiktok-callback).
 
 The app's Redirect URL serves two systems. Only an authorization that eCentric opened (state "ec1.<nonce>", nonce
 kept server-side for 15 minutes, used once) is exchanged here; every other callback is sent on, untouched, to the
@@ -29,7 +29,9 @@ FORWARD_DEFAULT = "https://app.omisell.com/verify-platform-integration-user/tikt
 TOKEN_URL = "https://auth.tiktok-shops.com/api/v2/token/get"
 VAULT = "TikTok Token Vault"
 REALM = "TSP_SELLER"
-DONE_URL = "/ops/koc-settings?tab=channels"
+BACK = {"brand": "/brand/settings?tab=connections", "ops": "/ops/koc-settings?tab=channels"}
+AUTH_BASE = "https://services.tiktokshop.com/open/authorize"
+SERVICE_ID = "7428581777436067590"  # app id, not a secret: it is in every authorization link
 
 
 def is_ours(state):
@@ -44,12 +46,20 @@ def forward_url(base, raw_query):
     return base + ("&" if "?" in base else "?") + raw_query
 
 
-def add_state(auth_link, state):
-    """Seller authorization link copied from Partner Center + our state."""
-    parts = urllib.parse.urlsplit(auth_link)
-    q = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if k != "state"]
-    q.append(("state", state))
+def auth_link(base, service_id, state):
+    """Seller authorization link of the shared app for ONE brand: service_id + that brand's one-time state."""
+    parts = urllib.parse.urlsplit(base)
+    q = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+         if k not in ("state", "service_id")]
+    q += [("service_id", service_id), ("state", state)]
     return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(q)))
+
+
+def shop_status(expires_at, now):
+    """Per-shop state from the vault row: no row -> Off, past expires_at -> Expired, else Connected."""
+    if expires_at is None:
+        return "Off"
+    return "Expired" if str(expires_at)[:19] <= now.strftime("%Y-%m-%d %H:%M:%S") else "Connected"
 
 
 def parse_token(payload, now):
@@ -96,18 +106,48 @@ def _http_get(url, timeout=20):
             return {"code": exc.code, "message": "HTTP error"}
 
 
-@frappe.whitelist(methods=["POST"]) if frappe else (lambda f: f)
-def start_seller_connect():
-    """Ops: a one-time seller authorization link (valid 15 minutes) for the shop that should send messages."""
-    if not frappe.has_permission("KOC Broadcast Campaign", "write"):
-        frappe.throw(_("Only Ops can connect a TikTok shop"), frappe.PermissionError)
-    link = _conf("tiktok_seller_auth_url")
-    if not link:
-        frappe.throw(_("Set the seller authorization link (site config tiktok_seller_auth_url) first."))
+def _whitelist(fn):
+    return frappe.whitelist(methods=["POST"])(fn) if frappe else fn
+
+
+def _brand_ctx(org):
+    """The caller must be a portal user of this brand, or internal Ops (who may connect for a brand)."""
+    from ecentric_tiktok.omisell import api as omi
+    ctx = omi._ctx()
+    if not (omi._is_brand_admin(ctx, org) or ctx["internal"]):
+        frappe.throw(_("Only your brand's portal users can connect a TikTok shop."), frappe.PermissionError)
+    if not frappe.db.exists("CRM Organization", org):
+        frappe.throw(_("Brand not found."), frappe.DoesNotExistError)
+    return ctx
+
+
+@_whitelist
+def start_seller_connect(organization):
+    """A one-time seller authorization link (15 minutes) for this brand's shop; the callback saves it to this brand."""
+    ctx = _brand_ctx(organization)
     nonce = secrets.token_hex(16)
-    frappe.cache().set_value(CACHE_KEY + nonce, json.dumps({"user": frappe.session.user, "at": int(time.time())}),
-                             expires_in_sec=STATE_TTL)
-    return {"url": add_state(link, STATE_PREFIX + nonce), "expires_in": STATE_TTL}
+    frappe.cache().set_value(CACHE_KEY + nonce, json.dumps({
+        "user": ctx["user"], "org": organization, "back": "brand" if ctx["brand"] else "ops"}),
+        expires_in_sec=STATE_TTL)
+    return {"url": auth_link(_conf("tiktok_auth_base", AUTH_BASE), str(_conf("tiktok_service_id", SERVICE_ID)),
+                             STATE_PREFIX + nonce), "expires_in": STATE_TTL}
+
+
+@(frappe.whitelist(methods=["GET"]) if frappe else (lambda f: f))
+def seller_status(organization):
+    """This brand's shops with token state. Never returns a token or cipher."""
+    _brand_ctx(organization)
+    now = frappe.utils.now_datetime()
+    out = []
+    for sh in frappe.get_all("TikTok Shop", filters={"organization": organization},
+                             fields=["name", "tiktok_shop_id", "shop_name"], limit_page_length=0):
+        v = frappe.get_all(VAULT, filters={"token_realm": REALM, "ref_id": sh.tiktok_shop_id},
+                           fields=["expires_at"], order_by="modified desc", limit_page_length=1)
+        exp = v[0].expires_at if v else None
+        out.append({"id": sh.tiktok_shop_id, "name": sh.shop_name or sh.tiktok_shop_id,
+                    "status": shop_status(exp, now), "expires_at": str(exp)[:19] if exp else ""})
+    states = {x["status"] for x in out}
+    return {"shops": out, "status": "Connected" if "Connected" in states else ("Expired" if out and "Expired" in states else "Off")}
 
 
 def _app_name(app_key):
@@ -131,8 +171,9 @@ def _fmt(unix):
     return convert_utc_to_system_timezone(utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def save_seller_token(tok, app_key, app_secret, transport=None):
-    """Read the shops of the new token, upsert TikTok Shop + one vault row per shop. Returns the shop ids."""
+def save_seller_token(tok, app_key, app_secret, organization="", transport=None):
+    """Read the shops of the new token, upsert TikTok Shop (owned by the brand) + one vault row per shop.
+    A shop already owned by another brand is refused, never moved. Returns the shop ids."""
     from ecentric_tiktok.tiktok.client import TikTokClient
     client = TikTokClient(app_key, app_secret, tok["access_token"], transport=transport)
     shops = (client.request("GET", "/authorization/202309/shops") or {}).get("shops") or []
@@ -143,10 +184,17 @@ def save_seller_token(tok, app_key, app_secret, transport=None):
         if not sid or not s.get("cipher"):
             continue
         if frappe.db.exists("TikTok Shop", sid):
-            frappe.db.set_value("TikTok Shop", sid, {"tiktok_app": app, "tiktok_shop_code": s.get("code") or ""})
+            owner = frappe.db.get_value("TikTok Shop", sid, "organization")
+            if owner and organization and owner != organization:
+                raise ShopOwnedByOtherBrand(sid)
+            vals = {"tiktok_app": app, "tiktok_shop_code": s.get("code") or ""}
+            if organization and not owner:
+                vals["organization"] = organization
+            frappe.db.set_value("TikTok Shop", sid, vals)
         else:
             frappe.get_doc({"doctype": "TikTok Shop", "tiktok_shop_id": sid, "shop_name": s.get("name") or sid,
-                            "tiktok_app": app, "tiktok_shop_code": s.get("code") or ""}).insert(ignore_permissions=True)
+                            "organization": organization or None, "tiktok_app": app,
+                            "tiktok_shop_code": s.get("code") or ""}).insert(ignore_permissions=True)
         name = frappe.db.get_value(VAULT, {"tiktok_app": app, "token_realm": REALM, "ref_id": sid}, "name")
         doc = frappe.get_doc(VAULT, name) if name else frappe.new_doc(VAULT)
         doc.update({"tiktok_app": app, "token_realm": REALM, "ref_id": sid, "cipher_value": s["cipher"],
@@ -155,6 +203,10 @@ def save_seller_token(tok, app_key, app_secret, transport=None):
         doc.save(ignore_permissions=True)
         saved.append(sid)
     return saved
+
+
+class ShopOwnedByOtherBrand(Exception):
+    pass
 
 
 def _redirect(url):
@@ -170,22 +222,28 @@ def handle_callback():
         _redirect(forward_url(_conf("tiktok_forward_callback_url", FORWARD_DEFAULT),
                               frappe.request.query_string if frappe.request else ""))
     cache = frappe.cache()
-    started = cache.get_value(CACHE_KEY + state[len(STATE_PREFIX):])
+    key = CACHE_KEY + state[len(STATE_PREFIX):]
+    raw = cache.get_value(key)
+    started = json.loads(raw) if raw else None
     if not started:
-        _redirect(DONE_URL + "&tiktok=expired")
-    cache.delete_value(CACHE_KEY + state[len(STATE_PREFIX):])  # one use
+        _redirect(BACK["brand"] + "&tiktok=expired")
+    back = BACK.get(started.get("back"), BACK["brand"])
+    cache.delete_value(key)  # one use
     code = args.get("code")
     if not code:
-        _redirect(DONE_URL + "&tiktok=cancelled")
+        _redirect(back + "&tiktok=cancelled")
     try:
         app_key, app_secret = _keys()
         q = urllib.parse.urlencode({"app_key": app_key, "app_secret": app_secret, "auth_code": code,
                                     "grant_type": "authorized_code"})
         tok = parse_token(_http_get(f"{TOKEN_URL}?{q}"), time.time())
-        shops = save_seller_token(tok, app_key, app_secret)
+        shops = save_seller_token(tok, app_key, app_secret, started.get("org") or "")
         frappe.db.commit()
+    except ShopOwnedByOtherBrand:
+        frappe.db.rollback()
+        _redirect(back + "&tiktok=owned")
     except Exception:  # noqa: BLE001 - the browser always lands on a page; details go to Error Log, no token
         frappe.db.rollback()
         frappe.log_error(title="TikTok seller connect failed", message=frappe.get_traceback())
-        _redirect(DONE_URL + "&tiktok=failed")
-    _redirect(DONE_URL + "&tiktok=connected&shops=" + str(len(shops)))
+        _redirect(back + "&tiktok=failed")
+    _redirect(back + "&tiktok=connected&shops=" + str(len(shops)))

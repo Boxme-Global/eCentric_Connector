@@ -15,4 +15,6 @@ def send_zalo_message(zalo_uid, channel_code, event_type, message_body, mock_mod
         return {"adapter": "zalo", "channel_code": channel_code, "status": "Failed Retryable", "error_code": "NO_ZALO_UID"}
     if is_mock or not is_flag_enabled("enable_zalo_api"):
         return {"adapter": "zalo", "channel_code": channel_code, "status": "Sent", "mock_mode": True, "zalo_uid": zalo_uid}
-    return {"adapter": "zalo", "channel_code": channel_code, "status": "Sent", "mock_mode": False, "zalo_uid": zalo_uid}
+    # No real Zalo OA / ZNS call on this path (ZNS goes through outreach.dispatch): wait, never report a fake Sent.
+    return {"adapter": "zalo", "channel_code": channel_code, "status": "Failed Retryable",
+            "error_code": "ZALO_SENDER_NOT_READY", "mock_mode": False, "zalo_uid": zalo_uid}

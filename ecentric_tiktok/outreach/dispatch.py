@@ -69,9 +69,19 @@ def send_one(job, creator, ctx):
             return {"status": "Failed Permanent", "error_code": "NO_TIKTOK_ID"}
         if not ctx["mock"] and not flags.get("enable_tiktok_im"):
             return {"status": "Waiting", "error_code": "TIKTOK_IM_DISABLED"}
+        kw = {}
+        if not ctx["mock"] and ctx.get("tiktok_client"):
+            # Send as the campaign's shop (seller token); never with another shop's token.
+            from ecentric_tiktok.affiliate import seller
+            try:
+                kw["client"] = ctx["tiktok_client"](job.get("campaign"))
+            except seller.ShopTokenMissing as exc:
+                return {"status": "Waiting", "error_code": "SHOP_TOKEN_MISSING", "error_message": str(exc)[:500]}
+            except seller.ShopTokenExpired as exc:
+                return {"status": "Waiting", "error_code": "SHOP_TOKEN_EXPIRED", "error_message": str(exc)[:500]}
         res = ctx["tiktok_send"](creator.get("tiktok_im_uid"), "outreach_invite",
                                  json.dumps({"message_text": text}, ensure_ascii=False), mock_mode=ctx["mock"],
-                                 creator_open_id=creator.get("tiktok_open_id") or "")
+                                 creator_open_id=creator.get("tiktok_open_id") or "", **kw)
         if res.get("mock_mode") and res.get("status") == "Sent":
             return {"status": "Mock", "error_code": "MOCK_MODE"}
         return res
@@ -144,6 +154,7 @@ def _creators(keys):
 
 def _context():
     from ecentric_tiktok.adapters.tiktok_im import send_tiktok_affiliate_message
+    from ecentric_tiktok.affiliate import seller
     from ecentric_tiktok.outreach.api import zns_template_rows
     single = lambda f: int(frappe.db.get_single_value("KOC Settings", f) or 0)  # noqa: E731
     conf = {k: frappe.conf.get(k) for k in ("zalo_oa_access_token", "zalo_zns_endpoint", "zalo_zns_mode")}
@@ -152,7 +163,8 @@ def _context():
         templates[t["template_id"]] = dict(t, params_json=json.dumps(t.get("params") or []))
     return {"mock": bool(single("mock_mode")), "conf": conf, "templates": templates,
             "flags": {"enable_tiktok_im": single("enable_tiktok_im"), "enable_zalo_api": single("enable_zalo_api")},
-            "tiktok_send": send_tiktok_affiliate_message}
+            "tiktok_send": send_tiktok_affiliate_message,
+            "tiktok_client": lambda campaign: seller.client_for_campaign(campaign, allow_write=True)}
 
 
 def dispatch_waiting(limit=BATCH):
@@ -160,12 +172,12 @@ def dispatch_waiting(limit=BATCH):
     now = _now()
     jobs = frappe.get_all(JOB, filters={"status": "Waiting Channel", "channel": ["in", list(CHANNELS)],
                                         "broadcast": ["is", "set"]},
-                          fields=["name", "broadcast", "channel", "creator", "campaign_member", "rendered_text",
+                          fields=["name", "broadcast", "campaign", "channel", "creator", "campaign_member", "rendered_text",
                                   "zns_template_id", "not_before", "attempts"],
                           order_by="creation asc", limit_page_length=limit * 4)
     jobs += frappe.get_all(JOB, filters={"status": "Waiting Channel", "channel": ["in", list(CHANNELS)],
                                          "broadcast": ["is", "not set"], "dedup_key": ["like", "KMJ:LC:%"]},
-                           fields=["name", "broadcast", "channel", "creator", "campaign_member", "rendered_text",
+                           fields=["name", "broadcast", "campaign", "channel", "creator", "campaign_member", "rendered_text",
                                    "zns_template_id", "not_before", "attempts"],
                            order_by="creation asc", limit_page_length=limit * 4)  # lifecycle messages: no wave
     waves = {w.name: w for w in frappe.get_all(WAVE, filters={"name": ["in", list({j.broadcast for j in jobs if j.broadcast}) or [""]]},

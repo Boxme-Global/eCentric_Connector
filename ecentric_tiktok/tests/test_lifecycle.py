@@ -376,3 +376,34 @@ class ProbeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatusPlaceholderTests(unittest.TestCase):
+    def test_every_event_has_a_status_and_next_step(self):
+        for ev in L.EVENTS:
+            v = L.build_values({"name": "KCM-1"}, {"campaign_name": "C"}, {"name": "A"}, ev, "https://x")
+            self.assertTrue(v["trang_thai"], ev)
+            self.assertTrue(v["viec_tiep_theo"], ev)
+        self.assertIn("trang_thai", L.PLACEHOLDERS)
+
+    def test_generic_zns_template_params_all_filled(self):
+        step = {"zns_template": "518204", "zns_params": {"customer_name": "ho_ten", "status": "trang_thai",
+                                                          "next_step": "viec_tiep_theo"}}
+        v = L.build_values({"name": "KCM-1", "campaign": "C"}, {"campaign_name": "C"}, {"name": "A"}, "REJECTED", "")
+        job = L.make_job("REJECTED", {"name": "KCM-1", "campaign": "C"}, "K1", L.JOB_ZNS, None, step, v, 1)
+        ok, err = zns.check({"status": "approved", "params_json": json.dumps(["customer_name", "status", "next_step"])},
+                            json.loads(job["rendered_text"]))
+        self.assertTrue(ok, err)
+
+
+class OutboxZaloStubTests(unittest.TestCase):
+    def test_live_zalo_path_never_reports_fake_sent(self):
+        from ecentric_tiktok.adapters import zalo
+        orig = zalo.is_flag_enabled
+        zalo.is_flag_enabled = lambda flag: flag == "enable_zalo_api"
+        try:
+            res = zalo.send_zalo_message("uid1", "ZALO_OA", "APPROVED", "hi")
+        finally:
+            zalo.is_flag_enabled = orig
+        self.assertNotEqual(res["status"], "Sent")
+        self.assertEqual(res["error_code"], "ZALO_SENDER_NOT_READY")

@@ -226,7 +226,7 @@ def channels():
     quota = L._json(frappe.db.get_default("koc_zns_quota"), {})
     checks = _checks()
     from ecentric_tiktok.adapters import zalo_token
-    token = bool(zalo_token.current_access_token())
+    token = bool(zalo_token.current_access_token(frappe))
     out = []
     for code, label in CHANNEL_CODES.items():
         row = cfgs.get(code)
@@ -278,7 +278,7 @@ def channels():
 
 def _probe_zns(http_get=None):
     from ecentric_tiktok.adapters import zalo_token
-    token = zalo_token.current_access_token()
+    token = zalo_token.current_access_token(frappe)
     if not token:
         return {"ok": 0, "code": "ZNS_NOT_CONFIGURED", "message": "Chưa có zalo_oa_access_token trong site config"}
     if http_get is None:

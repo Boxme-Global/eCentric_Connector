@@ -73,9 +73,11 @@ def refresh_oa_token(http_post=None):
     return {"ok": 1, "expires_at": res["expires_at"]}
 
 
-def current_access_token():
-    """Token to send with: the refreshed one when auto-refresh is on and healthy, else site config."""
-    import frappe
+def current_access_token(frappe=None):
+    """Token to send with: the refreshed one when auto-refresh is on and healthy, else site config.
+    `frappe` is the caller's module, so a caller's patched copy (tests) is honoured."""
+    if frappe is None:
+        import frappe
     conf = frappe.conf
     if configured(conf):
         from frappe.utils.password import get_decrypted_password

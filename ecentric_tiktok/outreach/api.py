@@ -521,6 +521,15 @@ def _wave_field(k):
     return k in BASE_WAVE_FIELDS or _has(WAVE, k)
 
 
+def _auto_steps_on():
+    """{sample, post}: True when the registration journey and that switch's message step are on, so the wave
+    sheet can say a switch will not send anything yet."""
+    from ecentric_tiktok.messaging import lifecycle as L
+    cfg = L.load_cfg()
+    on = {k: bool(cfg.get("enabled") and (cfg["steps"].get(k) or {}).get("enabled")) for k in L.AUTO_EVENTS}
+    return {"sample": on["SAMPLE_ADDRESS"], "post": on["DUE_SOON"] or on["OVERDUE"]}
+
+
 @frappe.whitelist(methods=["GET", "POST"]) if frappe else (lambda f: f)
 def campaign_automation(campaign, automation=None):
     """Read (no automation) or save the campaign's auto follow-up switch; later waves inherit it."""
@@ -528,7 +537,7 @@ def campaign_automation(campaign, automation=None):
     policy = _campaign_policy(campaign)
     new = _automation(_json(automation, None))
     if new is None:
-        return _automation(policy.get("automation")) or AUTOMATION_DEFAULT
+        return dict(_automation(policy.get("automation")) or AUTOMATION_DEFAULT, steps_on=_auto_steps_on())
     policy["automation"] = new  # other keys (step_channels for the outbox router) stay as they are
     frappe.db.set_value("KOC Campaign", campaign, "notification_policy_json", json.dumps(policy, ensure_ascii=False))
     frappe.db.commit()

@@ -56,6 +56,23 @@ class ValidateTests(unittest.TestCase):
         self.assertFalse(clean["enabled"])
         self.assertEqual(set(clean["steps"]), set(L.EVENTS))
 
+    def test_turned_off_templates_are_kept_but_not_counted(self):
+        step = {"texts": {"zalo_personal": TEXTS[:2]}, "texts_off": {"zalo_personal": ["{ho_ten} off"]}}
+        _, err = L.validate_cfg(cfg_with("APPROVED", **step), TPL)
+        self.assertTrue(any("at least 3" in e for e in err))
+        clean, err = L.validate_cfg(cfg_with("APPROVED", texts_off={"zalo_personal": ["x {ho_ten}"]}), TPL)
+        self.assertEqual(err, [])
+        self.assertEqual(clean["steps"]["APPROVED"]["texts_off"]["zalo_personal"], ["x {ho_ten}"])
+        _, err = L.validate_cfg(cfg_with("APPROVED", texts_off={"zalo_personal": ["{nope}"]}), TPL)
+        self.assertTrue(any("unknown placeholder" in e for e in err))
+
+    def test_zns_off_keeps_template_and_needs_another_source(self):
+        clean, err = L.validate_cfg(cfg_with("SHIPPED", texts={"zalo_personal": []}, zns_template="518204",
+                                             zns_off=True), TPL)
+        self.assertTrue(any("no template to send" in e for e in err))
+        self.assertEqual(clean["steps"]["SHIPPED"]["zns_template"], "518204")
+        self.assertTrue(clean["steps"]["SHIPPED"]["zns_off"])
+
 
 class ChannelTests(unittest.TestCase):
     en = {"zalo_personal": True, "zalo_zns": True}
@@ -79,6 +96,12 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(L.decide_channel(self.step(), friend, off, TPL)[0], L.JOB_ZNS)
         none = {"zalo_personal": False, "zalo_zns": False}
         self.assertIsNone(L.decide_channel(self.step(), friend, none, TPL)[0])
+
+    def test_zns_off_never_sends_zns(self):
+        stranger = {"sender": "S1", "is_friend": False, "has_phone": True}
+        self.assertIsNone(L.decide_channel(self.step(zns_off=True), stranger, self.en, TPL)[0])
+        friend = {"sender": "S1", "is_friend": True, "has_phone": True}
+        self.assertEqual(L.decide_channel(self.step(zns_off=True), friend, self.en, TPL), (L.JOB_ZALO, "S1"))
 
 
 class JobTests(unittest.TestCase):

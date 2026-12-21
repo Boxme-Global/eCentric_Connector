@@ -65,8 +65,8 @@ def _json(v, default):
 def default_cfg():
     return {"enabled": False, "enabled_from": "", "only_creators": [], "video_deadline_days": 5,
             "test_creators": ["TEMP-revihay6", "TEMP-pho_lau_nhe"], "stage_map": dict(DEFAULT_STAGE_MAP),
-            "steps": {e: {"enabled": False, "texts": {"zalo_personal": []}, "zns_template": "", "zns_params": {},
-                          "image": ""}
+            "steps": {e: {"enabled": False, "texts": {"zalo_personal": []}, "texts_off": {"zalo_personal": []},
+                          "zns_template": "", "zns_off": False, "zns_params": {}, "image": ""}
                       for e in EVENTS}}
 
 
@@ -93,14 +93,17 @@ def validate_cfg(cfg, templates):
         s = (cfg.get("steps") or {}).get(ev) or {}
         texts = {ch: [str(t).strip() for t in (v or []) if str(t).strip()]
                  for ch, v in (s.get("texts") or {}).items() if ch == "zalo_personal"}
+        # Templates Ops turned off: kept for later, never sent (the sender only reads "texts").
+        texts_off = [str(t).strip() for t in ((s.get("texts_off") or {}).get("zalo_personal") or []) if str(t).strip()]
         tid = str(s.get("zns_template") or "")
+        zns_off = bool(s.get("zns_off"))
         params = {str(k): str(v) for k, v in (s.get("zns_params") or {}).items()}
         enabled = bool(s.get("enabled"))
         image = str(s.get("image") or "").strip()
         if image and not IMAGE_RE.match(image):
             errors.append(f"{ev}: image must be a JPG, PNG, WEBP or GIF uploaded on this site")
             image = ""
-        for ch, arr in texts.items():
+        for ch, arr in dict(texts, _off=texts_off).items():
             bad = {m for t in arr for m in re.findall(r"\{(\w+)\}", t) if m not in PLACEHOLDERS}
             if bad:
                 errors.append(f"{ev}: unknown placeholder {sorted(bad)[0]}")
@@ -110,9 +113,10 @@ def validate_cfg(cfg, templates):
             errors.append(f"{ev}: unknown ZNS parameter source")
         if enabled and tid and tid not in templates:
             errors.append(f"{ev}: ZNS template {tid} does not exist")
-        if enabled and not texts.get("zalo_personal") and not tid:
+        if enabled and not texts.get("zalo_personal") and (not tid or zns_off):
             errors.append(f"{ev}: no template to send")
-        steps[ev] = {"enabled": enabled, "texts": texts or {"zalo_personal": []}, "zns_template": tid,
+        steps[ev] = {"enabled": enabled, "texts": texts or {"zalo_personal": []},
+                     "texts_off": {"zalo_personal": texts_off}, "zns_template": tid, "zns_off": zns_off,
                      "zns_params": params, "image": image}
     out["steps"] = steps
     return out, errors
@@ -211,7 +215,7 @@ def decide_channel(step, rec, enabled, templates):
     texts = (step.get("texts") or {}).get("zalo_personal") or []
     if texts and enabled.get("zalo_personal") and rec.get("is_friend") and rec.get("sender"):
         return JOB_ZALO, rec["sender"]
-    tid = step.get("zns_template")
+    tid = "" if step.get("zns_off") else step.get("zns_template")
     tpl = templates.get(tid) if tid else None
     if tpl and tpl.get("status") == "approved" and enabled.get("zalo_zns") and rec.get("has_phone"):
         return JOB_ZNS, None

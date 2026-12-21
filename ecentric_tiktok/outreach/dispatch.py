@@ -159,7 +159,9 @@ def _context():
     from ecentric_tiktok.affiliate import seller
     from ecentric_tiktok.outreach.api import zns_template_rows
     single = lambda f: int(frappe.db.get_single_value("KOC Settings", f) or 0)  # noqa: E731
+    from ecentric_tiktok.adapters import zalo_token
     conf = {k: frappe.conf.get(k) for k in ("zalo_oa_access_token", "zalo_zns_endpoint", "zalo_zns_mode")}
+    conf["zalo_oa_access_token"] = zalo_token.current_access_token()
     templates = {}
     for t in zns_template_rows():
         templates[t["template_id"]] = dict(t, params_json=json.dumps(t.get("params") or []))

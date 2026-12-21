@@ -141,3 +141,17 @@ body to be confirmed against the docs before build. Until then, register in the 
 - "Mời tham gia" is not part of this build: waves keep their own templates.
 - Ops page API (`messaging/lifecycle_api.py`): `lifecycle_get`, `lifecycle_save`, `channels`, `channel_toggle`,
   `zns_template_save`, `lifecycle_test` (only `cfg.test_creators`).
+
+## Personalisation per brand (v0.3.20)
+
+One template serves every brand and campaign. Placeholders filled from the campaign:
+`{ten_brand}` (KOC Campaign.organization), `{chuong_trinh}` / `{ten_chien_dich}` (campaign_name), `{san_pham}`
+(first 2 KOC Campaign Product names), `{hoa_hong}` (max_tap_commission_pct, "12,5%"), `{ngay_bat_dau}`,
+`{ngay_ket_thuc}` (dd/mm/yyyy), and two free-text values Ops types per campaign: `{uu_dai}` (offer) and
+`{nhu_cau}` (what the brand needs), saved in `KOC Campaign.notification_policy_json["payload"]` through
+`ecentric_tiktok.outreach.api.campaign_payload` (Ops only, ≤300 characters each, other policy keys kept).
+
+Missing values: the rotation first prefers, from the KOC's rotated template on, a template whose placeholders all
+have a value; if none is complete, each sentence (split on . ! ? … and line breaks) that holds an empty placeholder
+is left out. A KOC never receives a raw `{uu_dai}`. `lifecycle_test(event, creator, campaign=None)` fills the
+campaign values from a real campaign or from sample values.

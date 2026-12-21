@@ -428,6 +428,17 @@ class ContentTests(unittest.TestCase):
         with self.assertRaises(FakeFrappe.ValidationError):
             api.campaign_automation("KCP-1", {"reply": {"after_days": 0}})
 
+    def test_campaign_payload_saved_trimmed_and_kept_beside_policy(self):
+        self.assertEqual(api.campaign_payload("KCP-1"), {"uu_dai": "", "nhu_cau": ""})
+        saved = api.campaign_payload("KCP-1", {"uu_dai": "  Tặng   mẫu\n miễn phí ", "nhu_cau": "x" * 400,
+                                               "other": "dropped"})
+        self.assertEqual(saved, {"uu_dai": "Tặng mẫu miễn phí", "nhu_cau": "x" * 300})
+        policy = json.loads(self.f.tables["KOC Campaign"][0]["notification_policy_json"])
+        self.assertIn("step_channels", policy)
+        self.assertEqual(api.campaign_payload("KCP-1")["uu_dai"], "Tặng mẫu miễn phí")
+        with self.assertRaises(FakeFrappe.ValidationError):
+            api.campaign_payload("KCP-1", "[1]")
+
     def test_ui_follow_up_wins_over_automation(self):
         p = api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", CHANNELS)
         api.wave_start("KCP-1", {"creators": ["C2"]}, p["plan_key"], "r-b", channels=CHANNELS,

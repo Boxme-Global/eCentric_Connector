@@ -112,6 +112,46 @@ class JobTests(unittest.TestCase):
         self.assertEqual(L.render("a {ho_ten} {zzz}", {"ho_ten": "V"}), "a V {zzz}")
 
 
+class PersonalisationTests(unittest.TestCase):
+    camp = {"campaign_name": "Tết 2027", "brand": "Colgate", "start_date": "2027-01-05", "end_date": dt.date(2027, 2, 1),
+            "max_tap_commission_pct": 12.5, "products": ["Kem A", "Bàn chải B", "C"],
+            "payload": {"uu_dai": "Tặng 2 tuýp", "nhu_cau": "Video 30 giây", "x": "no"}}
+
+    def test_campaign_values_fill_every_brand_placeholder(self):
+        v = L.build_values({"name": "M1"}, self.camp, {"name": "Vinh"}, "APPROVED", "https://x.vn")
+        self.assertEqual((v["ten_brand"], v["chuong_trinh"], v["ten_chien_dich"]), ("Colgate", "Tết 2027", "Tết 2027"))
+        self.assertEqual((v["uu_dai"], v["nhu_cau"], v["hoa_hong"]), ("Tặng 2 tuýp", "Video 30 giây", "12,5%"))
+        self.assertEqual((v["ngay_bat_dau"], v["ngay_ket_thuc"], v["san_pham"]), ("05/01/2027", "01/02/2027", "Kem A, Bàn chải B"))
+        self.assertNotIn("x", v)
+        self.assertEqual(L.campaign_values({"max_tap_commission_pct": 15})["hoa_hong"], "15%")
+        self.assertEqual(L.campaign_values("Old title")["ten_chien_dich"], "Old title")
+        self.assertTrue(set(L.campaign_values(self.camp)) <= set(L.PLACEHOLDERS))
+
+    def test_new_placeholders_pass_validation(self):
+        texts = ["{ten_brand} {chuong_trinh} {uu_dai}", "{nhu_cau} {hoa_hong}", "{ngay_bat_dau}-{ngay_ket_thuc}"]
+        _, err = L.validate_cfg(cfg_with("APPROVED", texts={"zalo_personal": texts}), TPL)
+        self.assertEqual(err, [])
+
+    def test_sentence_with_missing_value_is_left_out(self):
+        t = "Chào {ho_ten}! Ưu đãi: {uu_dai}. Hoa hồng {hoa_hong}.\nXem {link_tien_do}"
+        out = L.render(t, {"ho_ten": "Vinh", "uu_dai": "", "hoa_hong": "10%", "link_tien_do": "https://x.vn/koc/"})
+        self.assertEqual(out, "Chào Vinh! Hoa hồng 10%.\nXem https://x.vn/koc/")
+        self.assertNotIn("{", out)
+        self.assertEqual(L.render("{uu_dai}\nOK", {}), "OK")
+
+    def test_complete_template_is_preferred_over_one_with_gaps(self):
+        texts = ["A {uu_dai}.", "B {ho_ten}.", "C {nhu_cau}."]
+        vals = {"ho_ten": "V", "uu_dai": "", "nhu_cau": ""}
+        for seed in range(12):
+            self.assertEqual(L.pick_text(texts, seed, vals), "B {ho_ten}.")
+        self.assertEqual({L.pick_text(texts, s) for s in range(30)}, set(texts))   # plain rotation unchanged
+        self.assertIn(L.pick_text(["A {uu_dai}.", "C {nhu_cau}."], 1, vals), ["A {uu_dai}.", "C {nhu_cau}."])
+
+    def test_payload_is_cleaned(self):
+        self.assertEqual(L.clean_payload({"uu_dai": " a \n b ", "nhu_cau": None, "z": 1}), {"uu_dai": "a b", "nhu_cau": ""})
+        self.assertEqual(L.clean_payload("bad"), {"uu_dai": "", "nhu_cau": ""})
+
+
 class EventTests(unittest.TestCase):
     def test_stage_becomes_event_with_revision_key(self):
         cfg = L.default_cfg()

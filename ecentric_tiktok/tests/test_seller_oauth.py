@@ -80,11 +80,23 @@ class PureTests(unittest.TestCase):
         self.assertEqual(S.forward_url(OMI + "?a=1", "code=Z"), OMI + "?a=1&code=Z")
         self.assertEqual(S.forward_url(OMI, ""), OMI)
 
-    def test_add_state_replaces_old_state(self):
-        url = S.add_state("https://services.tiktokshop.com/open/authorize?service_id=1&state=old", "ec1.n")
-        self.assertIn("service_id=1", url)
-        self.assertIn("state=ec1.n", url)
-        self.assertNotIn("old", url)
+    def test_auth_link_is_built_per_brand_from_service_id(self):
+        base = "https://services.tiktokshop.com/open/authorize"
+        a, b = S.auth_link(base, "42", "ec1.aaa"), S.auth_link(base, "42", "ec1.bbb")
+        self.assertIn("service_id=42", a)
+        self.assertIn("state=ec1.aaa", a)
+        self.assertNotEqual(a, b)
+        old = S.auth_link(base + "?service_id=1&state=old", "42", "ec1.n")
+        self.assertIn("service_id=42", old)
+        self.assertNotIn("service_id=1", old)
+        self.assertNotIn("old", old)
+
+    def test_shop_status(self):
+        import datetime as dt
+        now = dt.datetime(2026, 12, 22, 10, 0, 0)
+        self.assertEqual(S.shop_status(None, now), "Off")
+        self.assertEqual(S.shop_status("2026-12-22 09:00:00", now), "Expired")
+        self.assertEqual(S.shop_status("2026-12-23 09:00:00", now), "Connected")
 
     def test_parse_token(self):
         ok = {"code": 0, "data": {"access_token": "AT", "refresh_token": "RT", "access_token_expire_in": 1800000000,
@@ -125,16 +137,16 @@ class CallbackTests(unittest.TestCase):
     def test_unknown_or_reused_ec_state_never_exchanges(self):
         f = FakeFrappe({"code": "C", "state": "ec1.nonce"}, "code=C&state=ec1.nonce")
         S._http_get = lambda url: self.fail("exchanged a code without a live state")
-        self.assertIn("tiktok=expired", run(f)[0])
+        self.assertEqual(run(f)[0], "/brand/settings?tab=connections&tiktok=expired")
 
     def test_own_callback_exchanges_once_and_saves(self):
         f = FakeFrappe({"code": "C", "state": "ec1.n1"}, "code=C&state=ec1.n1")
-        f._cache.set_value(S.CACHE_KEY + "n1", json.dumps({"user": "ops@x"}))
+        f._cache.set_value(S.CACHE_KEY + "n1", json.dumps({"user": "b@x", "org": "ORG-1", "back": "brand"}))
         calls = []
         S._http_get = lambda url: calls.append(url) or {"code": 0, "data": {"access_token": "AT", "refresh_token": "RT"}}
         saved = []
         orig = S.save_seller_token
-        S.save_seller_token = lambda tok, k, s: saved.append((tok["access_token"], k)) or ["111"]
+        S.save_seller_token = lambda tok, k, s, org="": saved.append((tok["access_token"], k, org)) or ["111"]
         try:
             loc, _ = run(f)
         finally:
@@ -143,16 +155,33 @@ class CallbackTests(unittest.TestCase):
         self.assertNotIn("AT", loc)
         self.assertIn("auth_code=C", calls[0])
         self.assertIn("grant_type=authorized_code", calls[0])
-        self.assertEqual(saved, [("AT", "k")])
+        self.assertEqual(saved, [("AT", "k", "ORG-1")])               # saved to the brand that started it
+        self.assertTrue(loc.startswith("/brand/settings?tab=connections&tiktok=connected"))
         self.assertIsNone(f._cache.get_value(S.CACHE_KEY + "n1"))   # one use
 
     def test_failed_exchange_lands_on_settings_and_logs(self):
         f = FakeFrappe({"code": "C", "state": "ec1.n2"}, "code=C&state=ec1.n2")
-        f._cache.set_value(S.CACHE_KEY + "n2", "{}")
+        f._cache.set_value(S.CACHE_KEY + "n2", json.dumps({"org": "ORG-1", "back": "brand"}))
         S._http_get = lambda url: {"code": 36004004, "message": "bad code"}
         loc, _ = run(f)
         self.assertIn("tiktok=failed", loc)
         self.assertEqual(f.errors, ["TikTok seller connect failed"])
+
+    def test_shop_of_another_brand_is_refused_not_moved(self):
+        f = FakeFrappe({"code": "C", "state": "ec1.n3"}, "code=C&state=ec1.n3")
+        f._cache.set_value(S.CACHE_KEY + "n3", json.dumps({"org": "ORG-2", "back": "ops"}))
+        S._http_get = lambda url: {"code": 0, "data": {"access_token": "AT", "refresh_token": "RT"}}
+        orig = S.save_seller_token
+
+        def owned(tok, k, s, org=""):
+            raise S.ShopOwnedByOtherBrand("111")
+        S.save_seller_token = owned
+        try:
+            loc, _ = run(f)
+        finally:
+            S.save_seller_token = orig
+        self.assertEqual(loc, "/ops/koc-settings?tab=channels&tiktok=owned")
+        self.assertEqual(f.errors, [])
 
 
 if __name__ == "__main__":

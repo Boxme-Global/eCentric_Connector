@@ -225,7 +225,8 @@ def channels():
     friends = frappe.db.count("KOC Zalo Relationship", {"is_friend": 1})
     quota = L._json(frappe.db.get_default("koc_zns_quota"), {})
     checks = _checks()
-    token = bool(frappe.conf.get("zalo_oa_access_token"))
+    from ecentric_tiktok.adapters import zalo_token
+    token = bool(zalo_token.current_access_token(frappe))
     out = []
     for code, label in CHANNEL_CODES.items():
         row = cfgs.get(code)
@@ -276,7 +277,8 @@ def channels():
 
 
 def _probe_zns(http_get=None):
-    token = frappe.conf.get("zalo_oa_access_token")
+    from ecentric_tiktok.adapters import zalo_token
+    token = zalo_token.current_access_token(frappe)
     if not token:
         return {"ok": 0, "code": "ZNS_NOT_CONFIGURED", "message": "Chưa có zalo_oa_access_token trong site config"}
     if http_get is None:

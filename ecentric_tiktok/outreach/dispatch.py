@@ -70,11 +70,19 @@ def send_one(job, creator, ctx):
         if not ctx["mock"] and not flags.get("enable_tiktok_im"):
             return {"status": "Waiting", "error_code": "TIKTOK_IM_DISABLED"}
         kw = {}
+        if not ctx["mock"] and ctx.get("tiktok_guard"):
+            from ecentric_tiktok.affiliate import send_guard as G
+            problems = ctx["tiktok_guard"](job)
+            if problems:  # wrong brand / campaign / wave / shop: nothing goes out; token problems just wait
+                return {"status": "Waiting" if G.is_waiting(problems) else "Failed Permanent",
+                        "error_code": problems[0], "error_message": "; ".join(G.MESSAGES.get(p, p) for p in problems)[:500]}
         if not ctx["mock"] and ctx.get("tiktok_client"):
             # Send as the campaign's shop (seller token); never with another shop's token.
             from ecentric_tiktok.affiliate import seller
             try:
                 kw["client"] = ctx["tiktok_client"](job.get("campaign"))
+            except seller.ShopNotSet as exc:
+                return {"status": "Failed Permanent", "error_code": "SHOP_NOT_SET", "error_message": str(exc)[:500]}
             except seller.ShopTokenMissing as exc:
                 return {"status": "Waiting", "error_code": "SHOP_TOKEN_MISSING", "error_message": str(exc)[:500]}
             except seller.ShopTokenExpired as exc:
@@ -165,7 +173,23 @@ def _context():
     templates = {}
     for t in zns_template_rows():
         templates[t["template_id"]] = dict(t, params_json=json.dumps(t.get("params") or []))
-    return {"mock": bool(single("mock_mode")), "conf": conf, "templates": templates,
+    from ecentric_tiktok.affiliate import send_guard as G
+    allow = frappe.conf.get("tiktok_send_allowlist") or []
+    allow = [a.strip() for a in allow.split(",") if a.strip()] if isinstance(allow, str) else list(allow)
+    audits = {}
+
+    def guard(job):
+        wave = frappe.db.get_value(WAVE, job.get("broadcast"), ["campaign"], as_dict=True) if job.get("broadcast") else None
+        member = (frappe.db.get_value("KOC Campaign Member", job.get("campaign_member"), ["campaign", "creator"], as_dict=True)
+                  if job.get("campaign_member") else None)
+        problems = G.job_problems(job, wave, member, allow)
+        if not problems:  # shop checks only matter when the job itself is consistent
+            camp = job.get("campaign")
+            if camp not in audits:
+                audits[camp] = seller.audit_campaign(camp)["problems"]
+            problems = list(audits[camp])
+        return problems
+    return {"mock": bool(single("mock_mode")), "conf": conf, "templates": templates, "tiktok_guard": guard,
             "flags": {"enable_tiktok_im": single("enable_tiktok_im"), "enable_zalo_api": single("enable_zalo_api")},
             "tiktok_send": send_tiktok_affiliate_message,
             "tiktok_client": lambda campaign: seller.client_for_campaign(campaign, allow_write=True)}

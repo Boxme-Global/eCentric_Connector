@@ -2,7 +2,8 @@
 
 The token sits in TikTok Token Vault (token_realm TSP_SELLER, ref_id = TikTok shop id), put there by whoever owns the
 shop authorization. This module never refreshes a token (only the store-operations system does).
-A campaign without a shop, or whose shop is the site-config test shop, uses the site-config test client.
+Only a campaign whose shop IS the site-config test shop uses the site-config test client; a campaign without a
+shop gets no client at all (ShopNotSet).
 """
 try:
     import frappe
@@ -11,6 +12,10 @@ except ImportError:  # unit tests
 
 VAULT = "TikTok Token Vault"
 REALM = "TSP_SELLER"
+
+
+class ShopNotSet(Exception):
+    """The campaign has no TikTok shop: nothing is sent (there is no fallback shop)."""
 
 
 class ShopTokenMissing(Exception):
@@ -56,13 +61,14 @@ def client_for_shop(shop_id, allow_write=False):
     from ecentric_tiktok.affiliate.im import get_client
     from ecentric_tiktok.tiktok.client import TikTokClient
     shop_id = str(shop_id or "").strip()
+    if not shop_id:
+        raise ShopNotSet("the campaign has no TikTok shop")
     test_shop = str(_conf("tiktok_sandbox_shop_id") or "").strip()
-    if not shop_id or shop_id == test_shop:
+    if shop_id == test_shop:
         return get_client(allow_write=allow_write)
     rows = frappe.get_all(VAULT, filters={"token_realm": REALM, "ref_id": shop_id},
                           fields=["name", "tiktok_app", "ref_id", "cipher_value", "expires_at"], limit_page_length=0)
-    from frappe.utils import now_datetime
-    vault = pick_vault(rows, now_datetime())  # expires_at is stored in site time
+    vault = pick_vault(rows, frappe.utils.now_datetime())  # expires_at is stored in site time
     if not vault:
         raise ShopTokenMissing(f"shop {shop_id} has no seller token in {VAULT}")
     token = frappe.get_doc(VAULT, vault["name"]).get_password("access_token_enc", raise_exception=False)
@@ -100,3 +106,33 @@ def campaign_product_ids(campaign):
         if pid and pid not in out:
             out.append(pid)
     return out
+
+
+# ---------------------------------------------------------------- audit (see send_guard)
+
+def token_state(shop_id):
+    """'ok' | 'missing' | 'expired' for the shop's seller token. The test shop counts as ok (site config)."""
+    shop_id = str(shop_id or "")
+    if shop_id and shop_id == str(_conf("tiktok_sandbox_shop_id") or ""):
+        return "ok"
+    rows = frappe.get_all(VAULT, filters={"token_realm": REALM, "ref_id": shop_id},
+                          fields=["cipher_value", "expires_at"], limit_page_length=0)
+    try:
+        return "ok" if pick_vault(rows, frappe.utils.now_datetime()) else "missing"
+    except ShopTokenExpired:
+        return "expired"
+
+
+def audit_campaign(campaign):
+    """What a TikTok send of this campaign would use, and why it would be refused. Never returns a token."""
+    from ecentric_tiktok.affiliate import send_guard as G
+    camp = frappe.db.get_value("KOC Campaign", campaign, ["organization", "tiktok_shop", "campaign_name"], as_dict=True) or {}
+    shop = frappe.db.get_value("TikTok Shop", camp.get("tiktok_shop"), ["tiktok_shop_id", "shop_name", "organization"],
+                               as_dict=True) if camp.get("tiktok_shop") else None
+    state = token_state(shop.get("tiktok_shop_id")) if shop else "missing"
+    problems = G.shop_problems(camp, shop, state, _conf("tiktok_sandbox_shop_id") or "")
+    brand = frappe.db.get_value("CRM Organization", camp.get("organization"), "organization_name") if camp.get("organization") else ""
+    return {"ok": not problems, "problems": problems, "messages": [G.MESSAGES[p] for p in problems],
+            "campaign": camp.get("campaign_name") or campaign, "brand": brand or camp.get("organization") or "",
+            "shop": (shop or {}).get("shop_name") or (shop or {}).get("tiktok_shop_id") or "",
+            "shop_id": (shop or {}).get("tiktok_shop_id") or ""}

@@ -375,6 +375,21 @@ def _invite_products(campaign, inv):
     return dict(inv, product_ids=pids)
 
 
+def _uses_tiktok(plan):
+    return bool(plan.get("tiktok_invite")) or bool((plan.get("by_channel_planned") or {}).get(P.TIKTOK_IM))
+
+
+def _tiktok_audit(campaign, plan):
+    """Brand, campaign and shop the TikTok messages of this wave would use, with every reason they would be refused."""
+    if not _uses_tiktok(plan):
+        return None
+    from ecentric_tiktok.affiliate import seller
+    a = seller.audit_campaign(campaign)
+    a["creators"] = int((plan.get("by_channel_planned") or {}).get(P.TIKTOK_IM) or 0) + \
+        len((plan.get("tiktok_invite") or {}).get("creators") or [])
+    return a
+
+
 def _invite_conflicts(plan):
     """TikTok conflicts for the attached invite (read-only); empty when TikTok is not configured."""
     inv = plan.get("tiktok_invite")
@@ -403,6 +418,9 @@ def wave_preview(campaign, source, send_mode="ordered", channels=None, tiktok_in
     plan = _build(campaign, source, send_mode, channels, tiktok_invite, include_consider, exclude, values, exclude_rules)
     if plan.get("tiktok_invite"):
         plan["tiktok_invite"]["conflict"] = _invite_conflicts(plan)
+    audit = _tiktok_audit(campaign, plan)
+    if audit:
+        plan["tiktok_audit"] = audit
     plan.pop("seed", None)
     plan.pop("_private", None)  # real phone / Zalo values never leave the server
     return plan
@@ -459,6 +477,9 @@ def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="orde
         frappe.throw(_("The KOC list or channels changed since the review. Review again before sending."))
     if not plan["groups"]["send"]:
         frappe.throw(_("Nobody to send to"))
+    audit = _tiktok_audit(campaign, plan)
+    if audit and not audit["ok"] and not int(frappe.db.get_single_value("KOC Settings", "mock_mode") or 0):
+        frappe.throw(_("TikTok messages cannot be sent: {0}").format(" ".join(_(m) for m in audit["messages"])))
     missing = _missing_schema([c for c, n in plan["by_channel_planned"].items() if n])
     if missing:
         frappe.throw(_("Outreach schema not deployed yet: {0}").format(", ".join(missing)))
@@ -628,7 +649,7 @@ def _start_invite(plan, wave):
                              limit_page_length=0)
     try:
         client = seller.client_for_campaign(plan["campaign"], allow_write=True)
-    except (seller.ShopTokenMissing, seller.ShopTokenExpired) as exc:
+    except (seller.ShopNotSet, seller.ShopTokenMissing, seller.ShopTokenExpired) as exc:
         frappe.throw(_("The campaign's TikTok shop has no valid seller token yet: {0}").format(str(exc)))
     try:
         cplan = collab.preview(client, plan["campaign"], inv["creators"], products, end_time,

@@ -8,6 +8,7 @@ APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
+from ecentric_tiktok.affiliate import seller  # noqa: E402
 from ecentric_tiktok.outreach import api  # noqa: E402
 
 
@@ -41,6 +42,8 @@ class FakeFrappe:
                                         set_value=self._set_value, count=self._count,
                                         get_default=lambda k: self.single.get("default:" + k))
         self.session = types.SimpleNamespace(user="ops@example.com")
+        self.utils = types.SimpleNamespace(now_datetime=lambda: __import__("datetime").datetime(2026, 12, 22, 10, 0))
+        self.conf = {}
 
     def has_permission(self, doctype, ptype="read", doc=None, **kw):
         return self.can_write if ptype == "write" else True
@@ -74,8 +77,14 @@ class FakeFrappe:
     def _count(self, doctype, filters=None):
         return sum(1 for r in self.tables.get(doctype, []) if _match(r, filters))
 
-    def _get_value(self, doctype, name, field):
-        return next((r.get(field) for r in self.tables.get(doctype, []) if r.get("name") == name), None)
+    def _get_value(self, doctype, name, field, as_dict=False):
+        row = next((r for r in self.tables.get(doctype, []) if r.get("name") == name), None)
+        if isinstance(field, (list, tuple)):
+            if row is None:
+                return None
+            vals = {f: row.get(f) for f in field}
+            return Row(vals) if as_dict else tuple(vals.values())
+        return row.get(field) if row else None
 
     def get_doc(self, d, name=None):
         fake = self
@@ -128,7 +137,11 @@ def tables():
         ],
         "KOC Creator Contact": [{"parent": "C2", "parenttype": "KOC Creator", "channel": "Phone", "value": "0909123456"},
                                 {"parent": "C2", "parenttype": "KOC Creator", "channel": "Zalo", "value": "binh.zalo"}],
-        "KOC Campaign": [{"name": "KCP-1", "campaign_name": "Tết 2027", "notification_policy_json": '{"step_channels": {}}'}],
+        "KOC Campaign": [{"name": "KCP-1", "campaign_name": "Tết 2027", "notification_policy_json": '{"step_channels": {}}',
+                          "organization": "ORG-A", "tiktok_shop": "SHOP-A"}],
+        "CRM Organization": [{"name": "ORG-A", "organization_name": "Brand A"}, {"name": "ORG-B", "organization_name": "Brand B"}],
+        "TikTok Shop": [{"name": "SHOP-A", "tiktok_shop_id": "111", "shop_name": "Shop A", "organization": "ORG-A"}],
+        "TikTok Token Vault": [{"token_realm": "TSP_SELLER", "ref_id": "111", "cipher_value": "c", "expires_at": "2026-12-30 00:00:00"}],
         "KOC Zalo Relationship": [{"creator": "C2", "sender": "Z1", "is_friend": 1}],
         "KOC Sender Account": [{"name": "Z1", "health": "Online", "is_active": 1, "label": "Zalo Ops 1"}],
         "KOC Message Job": [],
@@ -147,7 +160,7 @@ def tables():
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.f = FakeFrappe(tables(), SCHEMA)
-        api.frappe = self.f
+        api.frappe = seller.frappe = self.f
 
     def preview(self, **kw):
         return api.wave_preview("KCP-1", {"creators": ["C1", "C2"]}, "ordered", CHANNELS, **kw)
@@ -233,7 +246,7 @@ class WaveFlowTests(unittest.TestCase):
 
     def setUp(self):
         self.f = FakeFrappe(tables(), SCHEMA)
-        api.frappe = self.f
+        api.frappe = seller.frappe = self.f
 
     def start(self, source, **kw):
         p = api.wave_preview("KCP-1", source, "ordered", self.ZCH)
@@ -443,7 +456,7 @@ class ContentTests(unittest.TestCase):
 
     def setUp(self):
         self.f = FakeFrappe(tables(), SCHEMA)
-        api.frappe = self.f
+        api.frappe = seller.frappe = self.f
 
     def test_private_fields_masked_in_preview_real_in_job(self):
         p = api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", self.ZCH, values={"gia": "199k"})

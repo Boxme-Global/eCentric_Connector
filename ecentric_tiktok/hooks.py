@@ -47,3 +47,6 @@ scheduler_events = {
         ],
     }
 }
+
+# TikTok seller authorization Redirect URL of the shared app; forwards other systems' callbacks untouched.
+website_route_rules = [{"from_route": "/tiktok-callback", "to_route": "tiktok_callback"}]

@@ -524,6 +524,23 @@ def campaign_automation(campaign, automation=None):
     return new
 
 
+@frappe.whitelist(methods=["GET", "POST"]) if frappe else (lambda f: f)
+def campaign_payload(campaign, payload=None):
+    """Read (no payload) or save the campaign's message values {uu_dai, nhu_cau} that fill lifecycle templates."""
+    _require_ops(campaign)
+    from ecentric_tiktok.messaging.lifecycle import clean_payload
+    policy = _campaign_policy(campaign)
+    new = _json(payload, None)
+    if new is None:
+        return clean_payload(policy.get("payload"))
+    if not isinstance(new, dict):
+        frappe.throw(_("Invalid message values"))
+    policy["payload"] = clean_payload(new)  # automation / step_channels stay as they are
+    frappe.db.set_value("KOC Campaign", campaign, "notification_policy_json", json.dumps(policy, ensure_ascii=False))
+    frappe.db.commit()
+    return policy["payload"]
+
+
 @_whitelist
 def wave_sources(campaign):
     """Audience pickers for the wizard: AI suggestion lists saved for this campaign and member counts per stage."""

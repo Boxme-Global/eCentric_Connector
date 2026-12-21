@@ -25,7 +25,14 @@ JOB = "KOC Message Job"
 MEMBER = "KOC Campaign Member"
 MIN_TEXTS = 3
 PLACEHOLDERS = ("ho_ten", "nick_tiktok", "ten_chien_dich", "san_pham", "ma_van_don", "han_dang",
-                "link_tien_do", "ma_dang_ky", "ket_qua", "viec_tiep_theo")
+                "link_tien_do", "ma_dang_ky", "ket_qua", "viec_tiep_theo",
+                # per campaign, so one template serves every brand: brand, programme, offer, need, commission, dates
+                "ten_brand", "chuong_trinh", "uu_dai", "nhu_cau", "hoa_hong", "ngay_bat_dau", "ngay_ket_thuc")
+# Free-text values Ops types per campaign (KOC Campaign.notification_policy_json["payload"]).
+PAYLOAD_KEYS = ("uu_dai", "nhu_cau")
+PAYLOAD_MAX = 300
+PH_RE = re.compile(r"\{(\w+)\}")
+SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
 EVENTS = ("REGISTERED", "APPROVED", "REJECTED", "SHIPPED", "RECEIVED", "VIDEO_SUBMITTED", "COMPLETED",
           "DUE_SOON", "OVERDUE")
 # Stage that fires each event. REGISTERED defaults to Brand Reviewing (the portal puts a self-registered KOC
@@ -111,27 +118,92 @@ def validate_cfg(cfg, templates):
     return out, errors
 
 
-def pick_text(texts, seed):
-    """Deterministic rotation: neighbours get different texts, the same KOC and event always the same one."""
+def _missing(text, values):
+    """Known placeholders in text that have no value."""
+    return {m for m in PH_RE.findall(text or "") if m in PLACEHOLDERS and not str(values.get(m) or "").strip()}
+
+
+def pick_text(texts, seed, values=None):
+    """Deterministic rotation: neighbours get different texts, the same KOC and event always the same one.
+    With values: starting from that text, the first one whose placeholders all have a value wins (fallback
+    template); if none is complete, the rotated text is kept and render() drops the sentences it cannot fill."""
     texts = [t for t in texts or [] if t]
     if not texts:
         return ""
-    return texts[int(hashlib.sha1(str(seed).encode()).hexdigest(), 16) % len(texts)]
+    i = int(hashlib.sha1(str(seed).encode()).hexdigest(), 16) % len(texts)
+    if values is not None:
+        for k in range(len(texts)):
+            t = texts[(i + k) % len(texts)]
+            if not _missing(t, values):
+                return t
+    return texts[i]
 
 
 def render(text, values):
-    return re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), m.group(0)) if m.group(1) in PLACEHOLDERS
-                                              else m.group(0)), text or "")
+    """Fill placeholders. A sentence holding a placeholder without a value is left out, so a KOC never reads
+    a raw {uu_dai} or a half sentence; unknown braces stay as typed. Line breaks are kept."""
+    def fill(chunk):
+        return PH_RE.sub(lambda m: str(values.get(m.group(1)) or "") if m.group(1) in PLACEHOLDERS else m.group(0), chunk)
+    lines = []
+    for line in (text or "").split("\n"):
+        parts = [p for p in SENTENCE_RE.split(line) if p]
+        kept = [fill(p) for p in parts if not _missing(p, values)]
+        if parts and not kept:
+            continue  # the whole line needed a missing value
+        lines.append(" ".join(kept))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
-def build_values(member, campaign_title, creator, event, base_url, deadline=None, product=""):
+def _pct(v):
+    try:
+        v = float(v or 0)
+    except (TypeError, ValueError):
+        return ""
+    if v <= 0:
+        return ""
+    return (str(int(v)) if v == int(v) else f"{v:.1f}".replace(".", ",")) + "%"
+
+
+def _ddmm(v):
+    if not v:
+        return ""
+    if isinstance(v, str):
+        try:
+            v = dt.date.fromisoformat(v[:10])
+        except ValueError:
+            return ""
+    return v.strftime("%d/%m/%Y")
+
+
+def clean_payload(payload):
+    """{uu_dai, nhu_cau} trimmed to PAYLOAD_MAX characters, one line each; other keys dropped."""
+    payload = payload if isinstance(payload, dict) else {}
+    return {k: " ".join(str(payload.get(k) or "").split())[:PAYLOAD_MAX] for k in PAYLOAD_KEYS}
+
+
+def campaign_values(campaign):
+    """Per-campaign placeholder values. campaign: {campaign_name, brand, start_date, end_date,
+    max_tap_commission_pct, products: [names], payload: {uu_dai, nhu_cau}} (a bare title string also works)."""
+    c = campaign if isinstance(campaign, dict) else {"campaign_name": campaign or ""}
+    payload = clean_payload(c.get("payload"))
+    title = c.get("campaign_name") or ""
+    return dict(payload, ten_chien_dich=title, chuong_trinh=title, ten_brand=c.get("brand") or "",
+                san_pham=", ".join([p for p in c.get("products") or [] if p][:2]),
+                hoa_hong=_pct(c.get("max_tap_commission_pct")), ngay_bat_dau=_ddmm(c.get("start_date")),
+                ngay_ket_thuc=_ddmm(c.get("end_date")))
+
+
+def build_values(member, campaign, creator, event, base_url, deadline=None, product=""):
     name = creator.get("name") or creator.get("handle") or ""
-    return {"ho_ten": name, "nick_tiktok": ("@" + creator["handle"]) if creator.get("handle") else "",
-            "ten_chien_dich": campaign_title or "", "san_pham": product or "",
-            "ma_van_don": member.get("sample_tracking_no") or "",
-            "han_dang": deadline.strftime("%d/%m/%Y") if deadline else "",
-            "link_tien_do": f"{base_url.rstrip('/')}/koc/" if base_url else "", "ma_dang_ky": member.get("name") or "",
-            "ket_qua": RESULT.get(event, "Đang xét duyệt"), "viec_tiep_theo": NEXT_STEP.get(event, "")}
+    out = campaign_values(campaign)
+    out.update({"ho_ten": name, "nick_tiktok": ("@" + creator["handle"]) if creator.get("handle") else "",
+                "ma_van_don": member.get("sample_tracking_no") or "",
+                "han_dang": deadline.strftime("%d/%m/%Y") if deadline else "",
+                "link_tien_do": f"{base_url.rstrip('/')}/koc/" if base_url else "", "ma_dang_ky": member.get("name") or "",
+                "ket_qua": RESULT.get(event, "Đang xét duyệt"), "viec_tiep_theo": NEXT_STEP.get(event, "")})
+    if product:
+        out["san_pham"] = product
+    return out
 
 
 def decide_channel(step, rec, enabled, templates):
@@ -160,7 +232,7 @@ def make_job(event, member, creator_key, channel, sender, step, values, seed, ex
         text = json.dumps({p: values.get(src, "") for p, src in (step.get("zns_params") or {}).items()},
                           ensure_ascii=False)
     else:
-        text = render(pick_text((step.get("texts") or {}).get("zalo_personal"), seed), values)
+        text = render(pick_text((step.get("texts") or {}).get("zalo_personal"), seed, values), values)
     return {"doctype": JOB, "campaign": member.get("campaign"), "campaign_member": member.get("name"),
             "creator": creator_key, "channel": channel, "action": "Message", "source": "Campaign",
             "status": "Queued" if channel == JOB_ZALO else "Waiting Channel", "step": "first",
@@ -213,6 +285,23 @@ def _enabled_channels():
     return {"zalo_personal": bool(rows.get("ZALO_PERSONAL")), "zalo_zns": bool(rows.get("ZALO_ZNS"))}
 
 
+def load_campaign(name, cache=None):
+    """Campaign facts for the placeholders, read once per run."""
+    cache = {} if cache is None else cache
+    if name not in cache:
+        c = frappe.db.get_value("KOC Campaign", name, ["campaign_name", "organization", "start_date", "end_date",
+                                                       "max_tap_commission_pct", "notification_policy_json"],
+                                as_dict=True) or {}
+        org = c.get("organization")
+        brand = (frappe.db.get_value("CRM Organization", org, "organization_name") or org) if org else ""
+        products = frappe.get_all("KOC Campaign Product", filters={"campaign": name}, pluck="product_name",
+                                  order_by="creation asc", limit_page_length=2)
+        policy = _json(c.get("notification_policy_json"), {})
+        payload = policy.get("payload") if isinstance(policy, dict) else None
+        cache[name] = dict(c, brand=brand, products=products, payload=payload if isinstance(payload, dict) else {})
+    return cache[name]
+
+
 def _recipient(campaign, creator_key, cache):
     if (campaign, creator_key) not in cache:
         from ecentric_tiktok.outreach import plan as P
@@ -241,7 +330,7 @@ def emit_lifecycle_events(now=None):
     due = frappe.get_all(MEMBER, filters=dict(flt, stage=["in", list(REMINDER_STAGES)]), fields=fields,
                          limit_page_length=1000)
     items = [(e, m, x, None) for e, m, x in member_events(changed, cfg, now)] + reminder_events(due, cfg, now)
-    templates, enabled, cache = template_map(), _enabled_channels(), {}
+    templates, enabled, cache, camps = template_map(), _enabled_channels(), {}, {}
     base = frappe.utils.get_url()
     made = {}
     for ev, m, extra, deadline in items:
@@ -253,8 +342,7 @@ def emit_lifecycle_events(now=None):
             continue
         rec, full = _recipient(m["campaign"], m["creator"], cache)
         channel, info = decide_channel(step, rec, enabled, templates)
-        title = frappe.db.get_value("KOC Campaign", m["campaign"], "campaign_name") or ""
-        values = build_values(m, title, {"name": full.get("name"), "handle": full.get("handle")}, ev, base, deadline)
+        values = build_values(m, load_campaign(m["campaign"], camps), {"name": full.get("name"), "handle": full.get("handle")}, ev, base, deadline)
         seed = f"{m['creator']}:{ev}"
         if channel:
             row = make_job(ev, m, m["creator"], channel, info if channel == JOB_ZALO else None, step, values, seed, extra)

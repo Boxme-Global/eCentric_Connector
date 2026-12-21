@@ -36,7 +36,8 @@ def _single(field):
 @_whitelist
 def lifecycle_get():
     _require_ops()
-    return {"cfg": L.load_cfg(), "placeholders": list(L.PLACEHOLDERS), "events": list(L.EVENTS),
+    return {"cfg": L.load_cfg(), "placeholders": list(L.PLACEHOLDERS), "payload_keys": list(L.PAYLOAD_KEYS),
+            "events": list(L.EVENTS),
             "min_texts": L.MIN_TEXTS, "zns_templates": list(L.template_map().values())}
 
 
@@ -342,9 +343,15 @@ def channel_toggle(code, on):
     return {"code": code}
 
 
+SAMPLE_CAMPAIGN = {"campaign_name": "Chiến dịch thử", "brand": "Brand thử", "max_tap_commission_pct": 15,
+                   "products": ["Sản phẩm thử"], "payload": {"uu_dai": "Tặng mẫu miễn phí",
+                                                             "nhu_cau": "Video review 30-60 giây"}}
+
+
 @_whitelist
-def lifecycle_test(event, creator):
-    """Queue one test message for a test KOC (cfg.test_creators only), through the real send path."""
+def lifecycle_test(event, creator, campaign=None):
+    """Queue one test message for a test KOC (cfg.test_creators only), through the real send path.
+    campaign: fill the campaign placeholders from this campaign, else from SAMPLE_CAMPAIGN."""
     _require_ops()
     cfg = L.load_cfg()
     if creator not in (cfg.get("test_creators") or []):
@@ -356,7 +363,10 @@ def lifecycle_test(event, creator):
     channel, info = L.decide_channel(step, rec, L._enabled_channels(), L.template_map())
     if not channel:
         return {"queued": 0, "reason": info}
-    values = L.build_values({"name": "TEST", "sample_tracking_no": "GHN0000TEST"}, "Chiến dịch thử", {
+    if campaign and not frappe.db.exists("KOC Campaign", campaign):
+        frappe.throw(_("Unknown campaign"))
+    camp = L.load_campaign(campaign) if campaign else SAMPLE_CAMPAIGN
+    values = L.build_values({"name": "TEST", "sample_tracking_no": "GHN0000TEST"}, camp, {
         "name": full.get("name"), "handle": full.get("handle")}, event, frappe.utils.get_url())
     member = {"name": "TEST", "campaign": None}
     row = L.make_job(event, member, creator, channel, info if channel == L.JOB_ZALO else None, step, values,

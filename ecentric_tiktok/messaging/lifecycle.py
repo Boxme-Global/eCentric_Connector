@@ -25,7 +25,7 @@ JOB = "KOC Message Job"
 MEMBER = "KOC Campaign Member"
 MIN_TEXTS = 3
 PLACEHOLDERS = ("ho_ten", "nick_tiktok", "ten_chien_dich", "san_pham", "ma_van_don", "han_dang",
-                "link_tien_do", "ma_dang_ky", "ket_qua", "viec_tiep_theo",
+                "link_tien_do", "ma_dang_ky", "ket_qua", "viec_tiep_theo", "trang_thai",
                 # per campaign, so one template serves every brand: brand, programme, offer, need, commission, dates
                 "ten_brand", "chuong_trinh", "uu_dai", "nhu_cau", "hoa_hong", "ngay_bat_dau", "ngay_ket_thuc")
 # Free-text values Ops types per campaign (KOC Campaign.notification_policy_json["payload"]).
@@ -44,7 +44,11 @@ REMINDER_STAGES = ("Agreed", "Sample Sent", "Sample Received", "Content Live")
 RESULT = {"APPROVED": "Đạt", "REJECTED": "Chưa phù hợp"}
 NEXT_STEP = {"REGISTERED": "Chờ eCentric duyệt", "APPROVED": "Chờ nhận mẫu", "SHIPPED": "Nhận mẫu và xác nhận",
              "RECEIVED": "Quay và đăng video", "VIDEO_SUBMITTED": "Chờ nghiệm thu", "DUE_SOON": "Nộp link video",
-             "OVERDUE": "Nộp link video"}
+             "OVERDUE": "Nộp link video", "REJECTED": "Xem chương trình khác", "COMPLETED": "Chờ thanh toán hoa hồng"}
+# One status line per event, so a single generic ZNS template ("status update") can serve every step.
+STATUS = {"REGISTERED": "Đã nhận đăng ký", "APPROVED": "Đã duyệt", "REJECTED": "Chưa phù hợp",
+          "SHIPPED": "Đã gửi mẫu", "RECEIVED": "Đã nhận mẫu", "VIDEO_SUBMITTED": "Đã nhận video",
+          "COMPLETED": "Hoàn thành", "DUE_SOON": "Sắp đến hạn đăng video", "OVERDUE": "Quá hạn đăng video"}
 JOB_ZALO, JOB_ZNS = "Zalo", "Zalo ZNS"
 # Zalo personal steps may carry one image (sent with the text as its caption). Only a public File that Ops
 # uploaded on this site: a site path under /files/, never a link to another host or a private file.
@@ -204,7 +208,8 @@ def build_values(member, campaign, creator, event, base_url, deadline=None, prod
                 "ma_van_don": member.get("sample_tracking_no") or "",
                 "han_dang": deadline.strftime("%d/%m/%Y") if deadline else "",
                 "link_tien_do": f"{base_url.rstrip('/')}/koc/" if base_url else "", "ma_dang_ky": member.get("name") or "",
-                "ket_qua": RESULT.get(event, "Đang xét duyệt"), "viec_tiep_theo": NEXT_STEP.get(event, "")})
+                "ket_qua": RESULT.get(event, "Đang xét duyệt"), "viec_tiep_theo": NEXT_STEP.get(event, ""),
+                "trang_thai": STATUS.get(event, "")})
     if product:
         out["san_pham"] = product
     return out

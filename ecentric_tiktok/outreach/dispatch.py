@@ -146,8 +146,10 @@ def _creators(keys):
                                                     fields=["name", "zalo_oa_uid", "tiktok_im_uid", "tiktok_open_id"],
                                                     limit_page_length=0)}
     for c in frappe.get_all("KOC Creator Contact", filters={"parent": ["in", list(rows) or [""]],
-                                                            "parenttype": "KOC Creator", "channel": "Phone"},
-                            fields=["parent", "value"], order_by="idx asc", limit_page_length=0):
+                                                            "parenttype": "KOC Creator", "channel": ["in", ["Phone", "Zalo"]]},
+                            fields=["parent", "channel", "value"],
+                            order_by="channel asc, idx asc", limit_page_length=0):
+        # Same contacts the planner counts as has_phone; a Phone row wins over a Zalo (phone number) row.
         rows[c.parent].setdefault("phone", c.value)
     return rows
 

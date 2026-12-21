@@ -38,7 +38,8 @@ class FakeFrappe:
         self.inserted = []
         self.db = types.SimpleNamespace(exists=self._exists, get_value=self._get_value, commit=lambda: None,
                                         get_single_value=lambda dt, f: self.single.get(f),
-                                        set_value=self._set_value, count=self._count)
+                                        set_value=self._set_value, count=self._count,
+                                        get_default=lambda k: self.single.get("default:" + k))
         self.session = types.SimpleNamespace(user="ops@example.com")
 
     def has_permission(self, doctype, ptype="read", doc=None, **kw):
@@ -413,7 +414,16 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(api._invite_message(cfg, "KBC-1"), api._invite_message(cfg, "KBC-1"))
 
     def test_campaign_automation_saved_and_inherited(self):
-        self.assertTrue(api.campaign_automation("KCP-1")["reply"]["on"])        # default when never saved
+        from ecentric_tiktok.messaging import lifecycle as L
+        saved_lf, L.frappe = L.frappe, self.f
+        self.addCleanup(setattr, L, "frappe", saved_lf)
+        got = api.campaign_automation("KCP-1")
+        self.assertTrue(got["reply"]["on"])                                      # default when never saved
+        self.assertEqual(got["steps_on"], {"sample": False, "post": False})      # journey off: nothing sends yet
+        cfg = L.default_cfg()
+        cfg["enabled"], cfg["steps"]["SAMPLE_ADDRESS"]["enabled"] = True, True
+        self.f.single["default:" + L.CFG_KEY] = json.dumps(cfg)
+        self.assertEqual(api.campaign_automation("KCP-1")["steps_on"], {"sample": True, "post": False})
         saved = api.campaign_automation("KCP-1", {"reply": {"on": True, "after_days": 4, "max": 1},
                                                   "post": {"on": True}})
         self.assertEqual(saved["reply"]["after_days"], 4)

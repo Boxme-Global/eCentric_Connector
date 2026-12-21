@@ -33,8 +33,14 @@ PAYLOAD_KEYS = ("uu_dai", "nhu_cau")
 PAYLOAD_MAX = 300
 PH_RE = re.compile(r"\{(\w+)\}")
 SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
-EVENTS = ("REGISTERED", "APPROVED", "REJECTED", "SHIPPED", "RECEIVED", "VIDEO_SUBMITTED", "COMPLETED",
-          "DUE_SOON", "OVERDUE")
+EVENTS = ("REGISTERED", "APPROVED", "SAMPLE_ADDRESS", "REJECTED", "SHIPPED", "RECEIVED", "VIDEO_SUBMITTED",
+          "COMPLETED", "DUE_SOON", "OVERDUE")
+# Steps sent only for campaigns whose auto follow-up switch is on (KOC Campaign.notification_policy_json
+# ["automation"], set from the send-wave sheet): sample -> SAMPLE_ADDRESS, post -> DUE_SOON / OVERDUE.
+AUTO_EVENTS = {"SAMPLE_ADDRESS": "sample", "DUE_SOON": "post", "OVERDUE": "post"}
+ADDRESS_GAP_AFTER_APPROVED = dt.timedelta(hours=1)  # never two messages at once on the day the KOC accepts
+ADDRESS_REPEAT_AFTER = dt.timedelta(days=2)          # one more ask if the address is still missing
+POST_DEADLINE_DEFAULT = 7
 # Stage that fires each event. REGISTERED defaults to Brand Reviewing (the portal puts a self-registered KOC
 # there); change it with cfg["stage_map"] if the portal uses another stage.
 DEFAULT_STAGE_MAP = {"Brand Reviewing": "REGISTERED", "Agreed": "APPROVED", "Rejected": "REJECTED",
@@ -42,7 +48,7 @@ DEFAULT_STAGE_MAP = {"Brand Reviewing": "REGISTERED", "Agreed": "APPROVED", "Rej
                      "Completed": "COMPLETED"}
 REMINDER_STAGES = ("Agreed", "Sample Sent", "Sample Received", "Content Live")
 RESULT = {"APPROVED": "Đạt", "REJECTED": "Chưa phù hợp"}
-NEXT_STEP = {"REGISTERED": "Chờ eCentric duyệt", "APPROVED": "Chờ nhận mẫu", "SHIPPED": "Nhận mẫu và xác nhận",
+NEXT_STEP = {"REGISTERED": "Chờ eCentric duyệt", "APPROVED": "Chờ nhận mẫu", "SAMPLE_ADDRESS": "Gửi địa chỉ nhận mẫu", "SHIPPED": "Nhận mẫu và xác nhận",
              "RECEIVED": "Quay và đăng video", "VIDEO_SUBMITTED": "Chờ nghiệm thu", "DUE_SOON": "Nộp link video",
              "OVERDUE": "Nộp link video"}
 JOB_ZALO, JOB_ZNS = "Zalo", "Zalo ZNS"
@@ -262,6 +268,48 @@ def member_events(members, cfg, now):
     return out
 
 
+def _dt(v):
+    if isinstance(v, dt.datetime):
+        return v
+    try:
+        return dt.datetime.fromisoformat(str(v)[:19]) if v else None
+    except ValueError:
+        return None
+
+
+def address_events(members, autos, has_address, jobs, now):
+    """[(SAMPLE_ADDRESS, member, "a1"|"a2")] for KOCs who accepted (stage Agreed) but gave no sample address.
+    autos: {campaign: automation}; has_address: member names that need no ask (address set, or TikTok ships
+    the sample); jobs: {dedup_key: created datetime} of this member's APPROVED / SAMPLE_ADDRESS jobs.
+    First ask 1 hour after the APPROVED message (without one: 1 hour after the member last changed), so the
+    two never arrive together; a second ask 2 days after the first."""
+    out = []
+    for m in members:
+        if m.get("stage") != "Agreed" or m.get("name") in has_address:
+            continue
+        if not ((autos.get(m.get("campaign")) or {}).get("sample") or {}).get("on"):
+            continue
+        base = f"KMJ:LC:{m['name']}:"
+        first = jobs.get(base + "SAMPLE_ADDRESS:a1")
+        if not first:
+            ref = jobs.get(base + "APPROVED") or _dt(m.get("modified"))
+            if ref and now - ref >= ADDRESS_GAP_AFTER_APPROVED:
+                out.append(("SAMPLE_ADDRESS", m, "a1"))
+        elif base + "SAMPLE_ADDRESS:a2" not in jobs and now - first >= ADDRESS_REPEAT_AFTER:
+            out.append(("SAMPLE_ADDRESS", m, "a2"))
+    return out
+
+
+def post_members(members, autos):
+    """Members of campaigns with the post-video reminder on, each with that campaign's deadline days."""
+    out = []
+    for m in members:
+        post = (autos.get(m.get("campaign")) or {}).get("post") or {}
+        if post.get("on"):
+            out.append(dict(m, video_deadline_days=int(post.get("after_days") or POST_DEADLINE_DEFAULT)))
+    return out
+
+
 def reminder_events(members, cfg, now):
     out = []
     for r in compute_sla_reminders([dict(m) for m in members], now, default_days=int(cfg.get("video_deadline_days") or 5)):
@@ -275,7 +323,11 @@ def reminder_events(members, cfg, now):
 # ---------------------------------------------------------------- Frappe runner
 
 def load_cfg():
-    return _json(frappe.db.get_default(CFG_KEY), None) or default_cfg()
+    cfg = _json(frappe.db.get_default(CFG_KEY), None) or default_cfg()
+    steps = cfg.setdefault("steps", {})
+    for ev, step in default_cfg()["steps"].items():  # steps added after the cfg was saved start off
+        steps.setdefault(ev, step)
+    return cfg
 
 
 def template_map():
@@ -301,8 +353,10 @@ def load_campaign(name, cache=None):
         products = frappe.get_all("KOC Campaign Product", filters={"campaign": name}, pluck="product_name",
                                   order_by="creation asc", limit_page_length=2)
         policy = _json(c.get("notification_policy_json"), {})
-        payload = policy.get("payload") if isinstance(policy, dict) else None
-        cache[name] = dict(c, brand=brand, products=products, payload=payload if isinstance(payload, dict) else {})
+        policy = policy if isinstance(policy, dict) else {}
+        payload, auto = policy.get("payload"), policy.get("automation")
+        cache[name] = dict(c, brand=brand, products=products, payload=payload if isinstance(payload, dict) else {},
+                           automation=auto if isinstance(auto, dict) else {})
     return cache[name]
 
 
@@ -315,6 +369,26 @@ def _recipient(campaign, creator_key, cache):
         cache[(campaign, creator_key)] = ({"sender": (rel or {}).get("sender"), "is_friend": bool(rel and rel.get("is_friend")),
                                            "has_phone": bool(rec.get("has_phone"))}, rec)
     return cache[(campaign, creator_key)]
+
+
+def _address_items(members, autos, now):
+    """SAMPLE_ADDRESS asks for Agreed members of campaigns with the sample switch on (see address_events)."""
+    agreed = [m for m in members if m.get("stage") == "Agreed"
+              and ((autos.get(m.get("campaign")) or {}).get("sample") or {}).get("on")]
+    if not agreed:
+        return []
+    names = [m["name"] for m in agreed]
+    has_address = set()
+    for r in frappe.get_all("KOC Sample Request", filters={"campaign_member": ["in", names]},
+                            fields=["campaign_member", "recipient_address", "tiktok_sample_application_id",
+                                    "fulfillment_channel"], limit_page_length=0):
+        # TikTok takes the address in its own sample flow, so those KOCs are never asked.
+        if (r.recipient_address or "").strip() or r.tiktok_sample_application_id or r.fulfillment_channel == "TikTok Native":
+            has_address.add(r.campaign_member)
+    keys = [f"KMJ:LC:{n}:{k}" for n in names for k in ("APPROVED", "SAMPLE_ADDRESS:a1", "SAMPLE_ADDRESS:a2")]
+    jobs = {r.dedup_key: frappe.utils.get_datetime(r.creation) for r in frappe.get_all(
+        JOB, filters={"dedup_key": ["in", keys]}, fields=["dedup_key", "creation"], limit_page_length=0)}
+    return address_events(agreed, autos, has_address, jobs, now)
 
 
 def emit_lifecycle_events(now=None):
@@ -333,8 +407,12 @@ def emit_lifecycle_events(now=None):
                              fields=fields, order_by="modified asc", limit_page_length=500)
     due = frappe.get_all(MEMBER, filters=dict(flt, stage=["in", list(REMINDER_STAGES)]), fields=fields,
                          limit_page_length=1000)
-    items = [(e, m, x, None) for e, m, x in member_events(changed, cfg, now)] + reminder_events(due, cfg, now)
-    templates, enabled, cache, camps = template_map(), _enabled_channels(), {}, {}
+    camps = {}
+    autos = {c: load_campaign(c, camps).get("automation") or {} for c in {m["campaign"] for m in due if m.get("campaign")}}
+    items = ([(e, m, x, None) for e, m, x in member_events(changed, cfg, now)]
+             + reminder_events(post_members(due, autos), cfg, now)
+             + [(e, m, x, None) for e, m, x in _address_items(due, autos, now)])
+    templates, enabled, cache = template_map(), _enabled_channels(), {}
     base = frappe.utils.get_url()
     made = {}
     for ev, m, extra, deadline in items:

@@ -194,6 +194,41 @@ class EventTests(unittest.TestCase):
         self.assertEqual(set(got), {("DUE_SOON", "M1"), ("OVERDUE", "M2")})
         self.assertEqual(len(got[("DUE_SOON", "M1")]), 8)
 
+    def test_sample_address_asked_after_approved_then_once_more(self):
+        on = {"C": {"sample": {"on": True}}, "OFF": {"sample": {"on": False}}}
+        m = {"name": "M1", "stage": "Agreed", "campaign": "C", "modified": NOW - dt.timedelta(hours=3)}
+        ask = lambda ms, has=(), jobs=None, now=NOW: [(e, x["name"], k) for e, x, k in L.address_events(
+            ms, on, set(has), jobs or {}, now)]
+        self.assertEqual(ask([m]), [("SAMPLE_ADDRESS", "M1", "a1")])
+        # wait 1 hour after the APPROVED message so the two never arrive together
+        self.assertEqual(ask([m], jobs={"KMJ:LC:M1:APPROVED": NOW - dt.timedelta(minutes=20)}), [])
+        self.assertEqual(ask([dict(m, modified=NOW - dt.timedelta(minutes=5))]), [])
+        # second ask only 2 days after the first, then never again
+        a1 = {"KMJ:LC:M1:SAMPLE_ADDRESS:a1": NOW - dt.timedelta(days=1)}
+        self.assertEqual(ask([m], jobs=a1), [])
+        a1["KMJ:LC:M1:SAMPLE_ADDRESS:a1"] = NOW - dt.timedelta(days=2, minutes=1)
+        self.assertEqual(ask([m], jobs=a1), [("SAMPLE_ADDRESS", "M1", "a2")])
+        a1["KMJ:LC:M1:SAMPLE_ADDRESS:a2"] = NOW
+        self.assertEqual(ask([m], jobs=a1), [])
+        # address given (or TikTok ships), switch off, or another stage: no ask
+        self.assertEqual(ask([m], has=["M1"]), [])
+        self.assertEqual(ask([dict(m, campaign="OFF"), dict(m, campaign="NONE")]), [])
+        self.assertEqual(ask([dict(m, stage="Sample Sent")]), [])
+
+    def test_post_reminder_only_for_switched_on_campaigns_with_their_days(self):
+        autos = {"C": {"post": {"on": True, "after_days": 7}}, "OFF": {"post": {"on": False}}}
+        rec = NOW - dt.timedelta(days=6, hours=2)  # due in < 24 h with 7 days, overdue with the global 5
+        ms = [{"name": "M1", "stage": "Sample Received", "sample_received_on": rec, "campaign": "C", "creator": "K"},
+              {"name": "M2", "stage": "Sample Received", "sample_received_on": rec, "campaign": "OFF", "creator": "K"}]
+        got = [(e, m["name"]) for e, m, _, _ in L.reminder_events(L.post_members(ms, autos), L.default_cfg(), NOW)]
+        self.assertEqual(got, [("DUE_SOON", "M1")])
+
+    def test_new_step_starts_off_in_an_old_saved_cfg(self):
+        self.assertIn("SAMPLE_ADDRESS", L.default_cfg()["steps"])
+        self.assertFalse(L.default_cfg()["steps"]["SAMPLE_ADDRESS"]["enabled"])
+        _, err = L.validate_cfg(cfg_with("SAMPLE_ADDRESS"), TPL)
+        self.assertEqual(err, [])
+
     def test_no_reminders_in_quiet_hours(self):
         late = {"name": "M2", "stage": "Sample Received", "sample_received_on": NOW - dt.timedelta(days=6)}
         self.assertEqual(L.reminder_events([late], L.default_cfg(), NOW.replace(hour=23)), [])

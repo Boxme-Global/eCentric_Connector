@@ -1,0 +1,102 @@
+"""Seller (shop) client per campaign: TikTok messages and invitations go out with the token of the campaign's shop.
+
+The token sits in TikTok Token Vault (token_realm TSP_SELLER, ref_id = TikTok shop id), put there by whoever owns the
+shop authorization. This module never refreshes a token (only the store-operations system does).
+A campaign without a shop, or whose shop is the site-config test shop, uses the site-config test client.
+"""
+try:
+    import frappe
+except ImportError:  # unit tests
+    frappe = None
+
+VAULT = "TikTok Token Vault"
+REALM = "TSP_SELLER"
+
+
+class ShopTokenMissing(Exception):
+    """The campaign's shop has no seller token: the send waits, nothing goes out with another shop's token."""
+
+
+class ShopTokenExpired(Exception):
+    """The stored seller token is past expires_at: paste a fresh one (eCentric never refreshes)."""
+
+
+def pick_vault(rows, now):
+    """Latest-expiring vault row that has a shop cipher; raises ShopTokenExpired when that row is expired."""
+    rows = [r for r in rows if r.get("cipher_value")]
+    if not rows:
+        return None
+    rows.sort(key=lambda r: str(r.get("expires_at") or "9999"), reverse=True)
+    best = rows[0]
+    exp = best.get("expires_at")
+    if exp and str(exp)[:19] <= now.strftime("%Y-%m-%d %H:%M:%S"):
+        raise ShopTokenExpired(f"seller token for shop {best.get('ref_id')} expired at {str(exp)[:19]}")
+    return best
+
+
+def _conf(key):
+    return (getattr(frappe, "conf", None) or {}).get(key) if frappe else None
+
+
+def _app_keys(app):
+    """Key and secret of the vault's TikTok App when it is a real app, else site config (one shared app)."""
+    if app:
+        row = frappe.db.get_value("TikTok App", app, ["app_key", "mock_mode"], as_dict=True) or {}
+        if row.get("app_key") and not int(row.get("mock_mode") or 0):
+            secret = frappe.get_doc("TikTok App", app).get_password("app_secret", raise_exception=False)
+            if secret:
+                return row["app_key"], secret
+    return None, None
+
+
+_cache = {}
+
+
+def client_for_shop(shop_id, allow_write=False):
+    from ecentric_tiktok.affiliate.im import get_client
+    from ecentric_tiktok.tiktok.client import TikTokClient
+    shop_id = str(shop_id or "").strip()
+    test_shop = str(_conf("tiktok_sandbox_shop_id") or "").strip()
+    if not shop_id or shop_id == test_shop:
+        return get_client(allow_write=allow_write)
+    rows = frappe.get_all(VAULT, filters={"token_realm": REALM, "ref_id": shop_id},
+                          fields=["name", "tiktok_app", "ref_id", "cipher_value", "expires_at"], limit_page_length=0)
+    from frappe.utils import now_datetime
+    vault = pick_vault(rows, now_datetime())  # expires_at is stored in site time
+    if not vault:
+        raise ShopTokenMissing(f"shop {shop_id} has no seller token in {VAULT}")
+    token = frappe.get_doc(VAULT, vault["name"]).get_password("access_token_enc", raise_exception=False)
+    if not token:
+        raise ShopTokenMissing(f"shop {shop_id} has no seller token in {VAULT}")
+    key, secret = _app_keys(vault.get("tiktok_app"))
+    base = get_client(allow_write=allow_write)  # site-config app keys + shared limiters
+    ck = (shop_id, bool(allow_write), hash(token))
+    if ck not in _cache:
+        _cache[ck] = TikTokClient(key or base.app_key, secret or base._secret, token,
+                                  shop_cipher=vault["cipher_value"], allow_write=allow_write,
+                                  limiter=base.limiter, heavy_limiter=base.heavy_limiter,
+                                  on_rate_limit=base._on_rate_limit)
+    return _cache[ck]
+
+
+def campaign_shop_id(campaign):
+    shop = frappe.db.get_value("KOC Campaign", campaign, "tiktok_shop") if campaign else None
+    if not shop:
+        return ""
+    return str(frappe.db.get_value("TikTok Shop", shop, "tiktok_shop_id") or shop)
+
+
+def client_for_campaign(campaign, allow_write=False):
+    return client_for_shop(campaign_shop_id(campaign), allow_write=allow_write)
+
+
+def campaign_product_ids(campaign):
+    """TikTok product ids of the campaign (KOC Campaign Product), in order, without duplicates."""
+    rows = frappe.get_all("KOC Campaign Product", filters={"campaign": campaign},
+                          fields=["tiktok_product_id"], order_by="idx asc, creation asc", limit_page_length=0)
+    out = []
+    for r in rows:
+        pid = str(r.tiktok_product_id or "").strip()
+        if pid and pid not in out:
+            out.append(pid)
+    return out

@@ -26,8 +26,10 @@ class Resp:
 def ctx(mock=False, **kw):
     sent = []
 
-    def tiktok_send(uid, event, body, mock_mode=None, creator_open_id=""):
+    def tiktok_send(uid, event, body, mock_mode=None, creator_open_id="", client=None):
         sent.append((uid, json.loads(body)["message_text"]))
+        if client is not None:
+            sent.append(("client", client))
         if mock_mode:
             return {"status": "Sent", "mock_mode": True}
         return {"status": "Sent", "mock_mode": False, "provider_message_id": "m-1"}
@@ -39,6 +41,48 @@ def ctx(mock=False, **kw):
 
 def zns_job(params):
     return {"name": "KMJ-1", "channel": "Zalo ZNS", "rendered_text": json.dumps(params), "zns_template_id": "T1"}
+
+
+class SellerShopTests(unittest.TestCase):
+    """TikTok sends go out with the campaign shop's seller token, never another shop's."""
+
+    def test_send_uses_campaign_shop_client(self):
+        seen = []
+        c, sent = ctx(tiktok_client=lambda camp: seen.append(camp) or "shop-client")
+        res = D.send_one({"name": "J", "channel": "TikTok", "rendered_text": "Hi", "campaign": "KCP-1"},
+                         {"tiktok_open_id": "o"}, c)
+        self.assertEqual(res["status"], "Sent")
+        self.assertEqual(seen, ["KCP-1"])
+        self.assertIn(("client", "shop-client"), sent)
+
+    def test_missing_or_expired_shop_token_waits_and_sends_nothing(self):
+        from ecentric_tiktok.affiliate import seller
+        for exc, code in ((seller.ShopTokenMissing("none"), "SHOP_TOKEN_MISSING"),
+                          (seller.ShopTokenExpired("old"), "SHOP_TOKEN_EXPIRED")):
+            def boom(camp, exc=exc):
+                raise exc
+            c, sent = ctx(tiktok_client=boom)
+            res = D.send_one({"name": "J", "channel": "TikTok", "rendered_text": "Hi", "campaign": "K"},
+                             {"tiktok_open_id": "o"}, c)
+            self.assertEqual((res["status"], res["error_code"]), ("Waiting", code))
+            self.assertEqual(sent, [])
+            self.assertEqual(D.outcome({"attempts": 1}, res, NOW)["status"], "Waiting Channel")
+
+    def test_mock_mode_never_resolves_a_shop_token(self):
+        c, sent = ctx(mock=True, tiktok_client=lambda camp: self.fail("token looked up in mock mode"))
+        res = D.send_one({"name": "J", "channel": "TikTok", "rendered_text": "Hi"}, {"tiktok_open_id": "o"}, c)
+        self.assertEqual(res["status"], "Mock")
+
+    def test_pick_vault(self):
+        from ecentric_tiktok.affiliate import seller
+        now = dt.datetime(2026, 12, 21, 10, 0, 0)
+        self.assertIsNone(seller.pick_vault([{"cipher_value": ""}], now))
+        rows = [{"name": "a", "cipher_value": "c", "expires_at": "2026-12-22 00:00:00"},
+                {"name": "b", "cipher_value": "c", "expires_at": "2026-12-28 00:00:00"}]
+        self.assertEqual(seller.pick_vault(rows, now)["name"], "b")
+        with self.assertRaises(seller.ShopTokenExpired):
+            seller.pick_vault([{"name": "x", "ref_id": "1", "cipher_value": "c", "expires_at": "2026-12-20 00:00:00"}], now)
+        self.assertEqual(seller.pick_vault([{"name": "n", "cipher_value": "c", "expires_at": None}], now)["name"], "n")
 
 
 class SendOneTests(unittest.TestCase):

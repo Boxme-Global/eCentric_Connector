@@ -378,6 +378,63 @@ class WaveFlowTests(unittest.TestCase):
         self.assertEqual(api._wave_meta('[{"channel": "zalo_personal"}]'), {"channels": [{"channel": "zalo_personal"}]})
 
 
+class InviteSellerTests(unittest.TestCase):
+    """The wave invite offers the campaign's TikTok products and goes out as the campaign's shop."""
+    INV = {"enabled": True, "commission_pct": 12, "messages": ["m1", "m2", "m3"], "product_ids": []}
+
+    def setUp(self):
+        from ecentric_tiktok.affiliate import seller
+        t = tables()
+        t["KOC Campaign Product"] = [{"campaign": "KCP-1", "tiktok_product_id": "P1"},
+                                     {"campaign": "KCP-1", "tiktok_product_id": ""},
+                                     {"campaign": "KCP-1", "tiktok_product_id": "P1"},
+                                     {"campaign": "KCP-1", "tiktok_product_id": "P2"},
+                                     {"campaign": "OTHER", "tiktok_product_id": "P9"}]
+        self.f = FakeFrappe(t, SCHEMA)
+        api.frappe = seller.frappe = self.f
+        self.seller = seller
+
+    def test_empty_product_list_takes_campaign_products(self):
+        inv = api._invite_products("KCP-1", dict(self.INV))
+        self.assertEqual(inv["product_ids"], ["P1", "P2"])
+        given = api._invite_products("KCP-1", dict(self.INV, product_ids=["X"]))
+        self.assertEqual(given["product_ids"], ["X"])
+        self.assertIsNone(api._invite_products("KCP-1", None))
+
+    def test_invite_without_campaign_product_is_refused(self):
+        with self.assertRaises(FakeFrappe.ValidationError) as cm:
+            api._invite_products("KCP-2", dict(self.INV))
+        self.assertIn("TikTok product", str(cm.exception))
+
+    def test_preview_carries_products_into_plan(self):
+        orig = self.seller.client_for_campaign
+        self.seller.client_for_campaign = lambda c, allow_write=False: (_ for _ in ()).throw(
+            self.seller.ShopTokenMissing("no token"))
+        try:
+            p = api.wave_preview("KCP-1", {"creators": ["C1"]}, "ordered", CHANNELS, tiktok_invite=dict(self.INV))
+        finally:
+            self.seller.client_for_campaign = orig
+        self.assertEqual(p["tiktok_invite"]["config"]["product_ids"], ["P1", "P2"])
+        self.assertIn("no token", p["tiktok_invite"]["conflict_error"])   # review still works, warns
+
+    def test_start_invite_refuses_without_shop_token(self):
+        self.f.single["mock_mode"] = 0
+        self.f.fields["KOC Deal Offer"] = ("tiktok_invite_key",)
+        orig = self.seller.client_for_campaign
+
+        def missing(c, allow_write=False):
+            raise self.seller.ShopTokenMissing("shop 123 has no seller token")
+        self.seller.client_for_campaign = missing
+        try:
+            plan = {"campaign": "KCP-1", "tiktok_invite": {"config": dict(self.INV, product_ids=["P1"]),
+                                                           "creators": [{"creator_key": "C1", "open_id": "oid-1"}]}}
+            with self.assertRaises(FakeFrappe.ValidationError) as cm:
+                api._start_invite(plan, "KBC-1")
+        finally:
+            self.seller.client_for_campaign = orig
+        self.assertIn("seller token", str(cm.exception))
+
+
 class ContentTests(unittest.TestCase):
     """Five-step wizard contract: >= 3 templates per text channel, personal fields, auto follow-up switch."""
     BASE = "Chào {ho_ten} ({nick_tiktok}), SĐT {sdt}, Zalo {nick_zalo}: {ten_chien_dich} giá {gia}"

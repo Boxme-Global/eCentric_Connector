@@ -155,3 +155,8 @@ Missing values: the rotation first prefers, from the KOC's rotated template on, 
 have a value; if none is complete, each sentence (split on . ! ? … and line breaks) that holds an empty placeholder
 is left out. A KOC never receives a raw `{uu_dai}`. `lifecycle_test(event, creator, campaign=None)` fills the
 campaign values from a real campaign or from sample values.
+
+## Turn single templates and ZNS off (v0.3.21)
+Each step may hold `texts_off.zalo_personal` (templates Ops turned off: kept, validated, never sent) and
+`zns_off` (keeps the chosen ZNS template but never sends ZNS for the step). The sender still reads only
+`texts.zalo_personal`, so an on step needs at least 3 templates there, or an on ZNS template.

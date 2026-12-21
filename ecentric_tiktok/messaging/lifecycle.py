@@ -25,7 +25,7 @@ JOB = "KOC Message Job"
 MEMBER = "KOC Campaign Member"
 MIN_TEXTS = 3
 PLACEHOLDERS = ("ho_ten", "nick_tiktok", "ten_chien_dich", "san_pham", "ma_van_don", "han_dang",
-                "link_tien_do", "ma_dang_ky", "ket_qua", "viec_tiep_theo", "trang_thai",
+                "link_tien_do", "ma_dang_ky", "ket_qua", "viec_tiep_theo", "trang_thai", "chi_tiet", "cap_nhat_luc", "thoi_gian_dang_ky",
                 # per campaign, so one template serves every brand: brand, programme, offer, need, commission, dates
                 "ten_brand", "chuong_trinh", "uu_dai", "nhu_cau", "hoa_hong", "ngay_bat_dau", "ngay_ket_thuc")
 # Free-text values Ops types per campaign (KOC Campaign.notification_policy_json["payload"]).
@@ -59,6 +59,21 @@ JOB_ZALO, JOB_ZNS = "Zalo", "Zalo ZNS"
 # Zalo personal steps may carry one image (sent with the text as its caption). Only a public File that Ops
 # uploaded on this site: a site path under /files/, never a link to another host or a private file.
 IMAGE_RE = re.compile(r"^/files/[^/?#]+\.(jpe?g|png|webp|gif)$", re.IGNORECASE)
+
+
+# One short detail line per event (ZNS "status detail" parameter: Zalo refuses an empty value).
+DETAIL = {"REGISTERED": "Chờ kiểm tra hồ sơ", "APPROVED": "Hồ sơ đạt yêu cầu", "REJECTED": "Hồ sơ chưa phù hợp",
+          "RECEIVED": "Đã xác nhận nhận mẫu", "VIDEO_SUBMITTED": "Chờ nghiệm thu video", "COMPLETED": "Đã nghiệm thu"}
+
+
+def _stamp(v):
+    """ZNS date parameter: "HH:MM DD/MM/YYYY" (16 characters, Zalo allows 20)."""
+    if isinstance(v, str):
+        try:
+            v = dt.datetime.fromisoformat(v[:19].replace(" ", "T"))
+        except ValueError:
+            return ""
+    return v.strftime("%H:%M %d/%m/%Y") if isinstance(v, dt.datetime) else ""
 
 
 def _json(v, default):
@@ -207,7 +222,7 @@ def campaign_values(campaign):
                 ngay_ket_thuc=_ddmm(c.get("end_date")))
 
 
-def build_values(member, campaign, creator, event, base_url, deadline=None, product=""):
+def build_values(member, campaign, creator, event, base_url, deadline=None, product="", now=None):
     name = creator.get("name") or creator.get("handle") or ""
     out = campaign_values(campaign)
     out.update({"ho_ten": name, "nick_tiktok": ("@" + creator["handle"]) if creator.get("handle") else "",
@@ -215,7 +230,13 @@ def build_values(member, campaign, creator, event, base_url, deadline=None, prod
                 "han_dang": deadline.strftime("%d/%m/%Y") if deadline else "",
                 "link_tien_do": f"{base_url.rstrip('/')}/koc/" if base_url else "", "ma_dang_ky": member.get("name") or "",
                 "ket_qua": RESULT.get(event, "Đang xét duyệt"), "viec_tiep_theo": NEXT_STEP.get(event, ""),
-                "trang_thai": STATUS.get(event, "")})
+                "trang_thai": STATUS.get(event, ""), "cap_nhat_luc": _stamp(now or dt.datetime.now()),
+                "thoi_gian_dang_ky": _stamp(member.get("creation")) or _stamp(now or dt.datetime.now())})
+    due = deadline.strftime("%d/%m/%Y") if deadline else ""
+    out["chi_tiet"] = DETAIL.get(event) or (f"Mã vận đơn {member.get('sample_tracking_no')}" if event == "SHIPPED" and member.get("sample_tracking_no")
+                                             else "Mẫu đang trên đường giao" if event == "SHIPPED"
+                                             else f"Hạn đăng {due}" if event == "DUE_SOON" and due
+                                             else f"Quá hạn từ {due}" if event == "OVERDUE" and due else STATUS.get(event, ""))
     if product:
         out["san_pham"] = product
     return out

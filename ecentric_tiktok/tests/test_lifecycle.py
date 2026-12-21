@@ -407,3 +407,41 @@ class OutboxZaloStubTests(unittest.TestCase):
             zalo.is_flag_enabled = orig
         self.assertNotEqual(res["status"], "Sent")
         self.assertEqual(res["error_code"], "ZALO_SENDER_NOT_READY")
+
+
+class Template656201Tests(unittest.TestCase):
+    PARAMS = {"customer_name": "ho_ten", "campaign_name": "ten_chien_dich", "tiktok_id": "nick_tiktok",
+              "reg_code": "ma_dang_ky", "reg_status": "trang_thai", "status_detail": "chi_tiet",
+              "next_step": "viec_tiep_theo", "update_time": "cap_nhat_luc"}
+
+    def test_every_event_fills_every_param_within_zalo_limits(self):
+        now = dt.datetime(2026, 12, 21, 15, 40)
+        for ev in L.EVENTS:
+            v = L.build_values({"name": "KCM-1", "creation": "2026-12-20 09:30:00", "sample_tracking_no": "GHN123"},
+                               {"campaign_name": "Tết 2027"}, {"name": "Nguyễn Thu Hà", "handle": "thuha"}, ev, "",
+                               deadline=dt.datetime(2026, 12, 28), now=now)
+            data = {p: v[src] for p, src in self.PARAMS.items()}
+            ok, err = zns.check({"status": "approved", "params_json": json.dumps(list(self.PARAMS))}, data)
+            self.assertTrue(ok, (ev, err))
+            for p, val in data.items():
+                self.assertLessEqual(len(val), zns.MAX_LEN.get(p, zns.DEFAULT_MAX), (ev, p, val))
+            self.assertEqual(v["cap_nhat_luc"], "15:40 21/12/2026")
+            self.assertEqual(v["thoi_gian_dang_ky"], "09:30 20/12/2026")
+
+    def test_send_cuts_long_values_to_zalo_limit(self):
+        sent = {}
+
+        class R:
+            def json(self):
+                return {"error": 0, "data": {"msg_id": "m1"}}
+
+        def post(url, json=None, headers=None, timeout=None):
+            sent.update(json)
+            return R()
+
+        tpl = {"template_id": "656201", "status": "approved", "params_json": '["customer_name","campaign_name"]'}
+        res = zns.send_zns("0938411142", tpl, {"customer_name": "A" * 50, "campaign_name": "B" * 250}, "t1",
+                           {"zalo_oa_access_token": "x"}, False, http_post=post)
+        self.assertEqual(res["status"], "Sent")
+        self.assertEqual((len(sent["template_data"]["customer_name"]), len(sent["template_data"]["campaign_name"])), (30, 200))
+        self.assertEqual(sent["phone"], "84938411142")

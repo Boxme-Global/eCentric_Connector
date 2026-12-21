@@ -19,6 +19,16 @@ def _result(status, **extra):
     return {"adapter": "zns", "channel_code": "ZALO_ZNS", "status": status, **extra}
 
 
+# Longest value Zalo accepts per parameter (-1121 otherwise); the templates' own limits, 30 when not listed.
+MAX_LEN = {"campaign_name": 200, "brand_name": 200, "shop_name": 200, "product_list": 200, "me_token": 200,
+           "campaign_ref": 200, "order_ref": 200, "update_time": 20, "register_time": 20, "order_time": 20, "deadline": 20}
+DEFAULT_MAX = 30
+
+
+def fit(name, value):
+    return str(value)[:MAX_LEN.get(name, DEFAULT_MAX)]
+
+
 def normalize_phone(raw):
     """Vietnamese phone to 84xxxxxxxxx; empty string when it does not look like one."""
     digits = re.sub(r"\D", "", str(raw or ""))
@@ -62,7 +72,7 @@ def send_zns(phone, template, data, tracking_id, conf, mock_mode, http_post=None
     if not token:
         return _result("Waiting", error_code="ZNS_NOT_CONFIGURED")
     body = {"phone": phone, "template_id": template["template_id"],
-            "template_data": {k: str(v) for k, v in (data or {}).items()}, "tracking_id": re.sub(r"[^0-9A-Za-z]", "", str(tracking_id))[:48]}
+            "template_data": {k: fit(k, v) for k, v in (data or {}).items()}, "tracking_id": re.sub(r"[^0-9A-Za-z]", "", str(tracking_id))[:48]}
     if (conf or {}).get("zalo_zns_mode") == "development":
         body["mode"] = "development"
     if http_post is None:

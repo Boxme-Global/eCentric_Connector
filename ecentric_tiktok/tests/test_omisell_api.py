@@ -351,6 +351,19 @@ class TestBusinesses(unittest.TestCase):
             self.assertEqual(api._read_shops(doc, client), [{"id": "9"}])
         self.assertEqual((doc.business_id, doc.country), ("3", "VN"))
 
+    def test_grant_without_vn_business_says_what_to_do(self):
+        f = fake_frappe()
+        f._store["C1"] = {"organization": "ORG-A", "status": "Connected", "access_token": "mock-1"}
+        doc = f.get_doc(api.DT, "C1")
+        client = mock.Mock()
+        client.shops.side_effect = api.BusinessRequired([{"business_id": 1, "country": "MY"},
+                                                         {"business_id": 2, "country": "HK"}])
+        with mock.patch.object(api, "frappe", f):
+            with self.assertRaises(api.OmisellError) as cm:
+                api._read_shops(doc, client)
+        self.assertEqual(str(cm.exception), api.NO_VN_BUSINESS)
+        self.assertEqual(client.shops.call_count, 1)  # MY/HK businesses are never read
+
 
 class TestRegister(unittest.TestCase):
     def test_only_system_manager(self):

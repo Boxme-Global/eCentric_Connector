@@ -27,7 +27,7 @@ Quota: one search = at most **3 calls** (`SHORTLIST_MAX_CALLS`), usually 1. No b
 | `collect_shortlist(client, body, target=20, exclude)` | pages until 20 eligible, dedups by open_id, ≤ 3 calls |
 | `fetch_detail(client, open_id)` | normalized detail |
 | `detail_to_creator_fields(d, handle_norm)` | TikTok → `KOC Creator` fields, only values TikTok returned |
-| `api_filters`, `api_search`, `api_detail` | whitelisted, internal Ops roles (`_assert_internal_ops_user`) |
+| `api_search` | whitelisted, internal Ops roles (`_assert_internal_ops_user`) |
 | `api_save_shortlist(segment_name, open_ids)` | POST only, Ops write roles; static KOC list only; ≤ 50; card data from server cache (30 min), never from the browser |
 
 ### Matching and ids

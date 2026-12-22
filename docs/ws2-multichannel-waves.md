@@ -13,7 +13,7 @@ Prototype: https://claude.ai/artifact/BFmf3hJWkxSD83cZ3aRZRF (review step shows 
 | TikTok invite | `affiliate/collab.py` (this PR) | runner groups due TikTok-invite jobs of a wave into batches of ≤ 50, `external_msg_id` = target collaboration id |
 | TikTok IM | WS3 adapter `send_tiktok_affiliate_message` (PR #7) | job → adapter; `provider_message_id` → `external_msg_id` |
 | Zalo ZNS | `adapters/zalo.py` is a stub that reports Sent without sending | real ZNS adapter (OA, approved template, phone number) — new work |
-| Routing rules | `messaging/router.py` (quiet hours, fallback, dedup) | router checks ZNS by Zalo uid; ZNS needs a phone number: fix |
+| Routing rules | `messaging/router.py` (removed 2026-12-22, unused) | router checks ZNS by Zalo uid; ZNS needs a phone number: fix |
 
 ## Who sends (owner decision 2026-12-19)
 Ops has full rights to create, start, pause and cancel waves. Brand can only propose KOCs / waves (a Draft wave Ops reviews). Later, when the platform opens to outside brands, Brand may send directly (KaloBoost-style): keep the send permission a role check, not hard-coded.

@@ -1,4 +1,3 @@
-import datetime as dt
 import os
 import sys
 import unittest
@@ -21,13 +20,6 @@ from ecentric_tiktok.utils.cost_guard import (  # noqa: E402
     assert_no_brand_cost_leak,
     sanitize_for_brand,
 )
-from ecentric_tiktok.utils.deal_token import (  # noqa: E402
-    calculate_pit_payout,
-    sign_deal_token,
-    verify_deal_token,
-)
-from ecentric_tiktok.utils.excel_io import export_brand_csv, parse_video_import_rows  # noqa: E402
-from ecentric_tiktok.tiktok.video_verify import verify_tiktok_video_oembed  # noqa: E402
 from ecentric_tiktok.koc_ops.region_aggregator import (  # noqa: E402
     aggregate_creator_region_metrics,
     normalize_vn_province,
@@ -104,15 +96,6 @@ class EcentricTikTokCoreTests(unittest.TestCase):
         })
         self.assertIn("contacts", FORBIDDEN_BRAND_FIELDS)
 
-    def test_brand_csv_export_strips_costs(self):
-        csv_text = export_brand_csv([
-            {"video": "KTV-1", "views_count": 50000, "agreed_cast_fee": 1900000, "cpv_internal": 38}
-        ])
-        self.assertIn("KTV-1", csv_text)
-        self.assertNotIn("agreed_cast_fee", csv_text)
-        self.assertNotIn("1900000", csv_text)
-        self.assertNotIn("cpv_internal", csv_text)
-
     def test_4_source_nmv_deduplication(self):
         raw = [
             {"tiktok_order_id": "O1", "tiktok_sku_id": "S1", "source_realm": "CREATOR",
@@ -137,25 +120,6 @@ class EcentricTikTokCoreTests(unittest.TestCase):
         self.assertTrue(res["capabilities"]["order_sync"])
         self.assertFalse(res["capabilities"]["video_precheck"])
         self.assertTrue(any(f["scope"] == "video_precheck" for f in res["fallbacks"]))
-
-    def test_deal_token_and_pit_payout(self):
-        now = dt.datetime(2026, 12, 15, 10, 0, tzinfo=dt.timezone.utc)
-        exp = (now + dt.timedelta(hours=72)).isoformat()
-        tok = sign_deal_token("KCM-C1-K1", 2, 1900000, exp, "my-hmac-key")
-        ok, msg, data = verify_deal_token(tok, "my-hmac-key", now=now)
-        self.assertTrue(ok, msg)
-        self.assertEqual(data["offer_amount"], 1900000)
-
-        tampered = tok[:-4] + "dead"
-        ok_bad, _, _ = verify_deal_token(tampered, "my-hmac-key", now=now)
-        self.assertFalse(ok_bad)
-
-        ok_exp, _, _ = verify_deal_token(tok, "my-hmac-key", now=now + dt.timedelta(hours=73))
-        self.assertFalse(ok_exp)
-
-        payout = calculate_pit_payout(2000000, 10.0)
-        self.assertEqual(payout["pit_tax_withheld"], 200000)
-        self.assertEqual(payout["net_transfer_amount"], 1800000)
 
     def test_basis_points_and_token_vault_lock(self):
         self.assertEqual(to_basis_points(15.5), 1550)
@@ -185,35 +149,6 @@ class EcentricTikTokCoreTests(unittest.TestCase):
             refresh_vault_token(vault, lambda *a: called.append(a), cache=FakeCache())
         self.assertEqual(called, [])
         self.assertFalse(vault.saved)
-
-    def test_parse_video_import_rows(self):
-        parsed = parse_video_import_rows([
-            {"campaign": "KCP-1", "creator_handle": "minhchau", "video_url": "https://vt.tiktok.com/ZS123", "views_count": "45000"},
-            {"campaign": "KCP-1", "video_url": ""},
-        ])
-        self.assertEqual(len(parsed), 1)
-        self.assertEqual(parsed[0]["views_count"], 45000)
-        self.assertEqual(parsed[0]["ingestion_source"], "Excel Import")
-
-    def test_verify_tiktok_video_oembed_matching_and_blocking(self):
-        fake_ok = lambda url, timeout=8: {  # noqa: E731
-            "title": "Review Kem Chong Nang",
-            "author_url": "https://www.tiktok.com/@minhchau",
-            "author_unique_id": "minhchau",
-            "thumbnail_url": "https://p16.tiktokcdn.com/thumb.jpg",
-            "embed_product_id": "7450123456789",
-        }
-        res_ok = verify_tiktok_video_oembed("https://www.tiktok.com/@minhchau/video/7450123456789", "@MinhChau", fetch_fn=fake_ok)
-        self.assertTrue(res_ok["ok"])
-        self.assertTrue(res_ok["handle_matched"])
-        self.assertEqual(res_ok["author_handle"], "minhchau")
-
-        res_spoof = verify_tiktok_video_oembed("https://vt.tiktok.com/ZS999/", "othercreator", fetch_fn=fake_ok)
-        self.assertFalse(res_spoof["ok"])
-        self.assertFalse(res_spoof["handle_matched"])
-
-        res_bad_domain = verify_tiktok_video_oembed("https://youtube.com/watch?v=123", "minhchau", fetch_fn=fake_ok)
-        self.assertFalse(res_bad_domain["ok"])
 
     def test_region_aggregator_normalization_and_precedence(self):
         catalog = [

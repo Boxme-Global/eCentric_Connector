@@ -17,7 +17,7 @@ try:
 except ImportError:  # offline unit tests
     frappe = None
 
-from ecentric_tiktok.messaging.outbox import compute_sla_reminders
+from ecentric_tiktok.messaging.sla import compute_sla_reminders
 
 CFG_KEY = "koc_lifecycle_cfg"
 CURSOR_KEY = "koc_lifecycle_cursor"

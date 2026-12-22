@@ -11,19 +11,14 @@ import json
 
 try:
     import frappe
-    from frappe import _
 except ImportError:  # offline unit tests
     frappe = None
-
-    def _(text):
-        return text
 
 PATH_LIST = "/affiliate_seller/202412/conversations"
 PATH_CREATE = "/affiliate_seller/202508/conversations"
 PATH_MESSAGES = "/affiliate_seller/202412/conversation/{cid}/messages"
 PATH_SEND = "/affiliate_seller/202412/conversations/{cid}/messages"
 TEXT_TYPES = ("TEXT", "NOTIFICATION", "SYSTEM")
-SEND_DEDUP_SECONDS = 600
 
 
 def _check_id(value, label):
@@ -142,7 +137,7 @@ def resolve_conversation(client, creator_open_id="", creator_im_id=""):
     return None
 
 
-# ---------------------------------------------------------------- Frappe endpoints
+# ---------------------------------------------------------------- Frappe side
 
 _client_cache = {}
 
@@ -156,47 +151,12 @@ def get_client(allow_write=False):
     return _client_cache[key]
 
 
-def _whitelist(fn):
-    return frappe.whitelist(allow_guest=False)(fn) if frappe else fn
-
-
-def _require(doctype, ptype, name=None):
-    if not frappe.has_permission(doctype, ptype, doc=name):
-        frappe.throw(_("Not permitted"), frappe.PermissionError)
-
-
-def creator_ids(creator):
-    """tiktok_open_id (WS1 field, may not exist yet) first; tiktok_im_uid as fallback for older creators."""
-    fields = ["tiktok_im_uid"]
-    if frappe.get_meta("KOC Creator").has_field("tiktok_open_id"):
-        fields.append("tiktok_open_id")
-    row = frappe.db.get_value("KOC Creator", creator, fields, as_dict=True) or {}
-    return {"creator_open_id": row.get("tiktok_open_id") or "", "tiktok_im_uid": row.get("tiktok_im_uid") or ""}
-
-
-def _is_mock():
-    return int(frappe.db.get_single_value("KOC Settings", "mock_mode") or 0) == 1
-
-
-@_whitelist
-def api_conversations(page_token=None):
-    _require("KOC Creator", "read")
-    if _is_mock():
-        return {"conversations": [], "next_page_token": "", "mock_mode": True}
-    return list_conversations(get_client(), 20, page_token or None)
-
-
 def to_site_time(unix_seconds):
     import datetime as dt
 
     from frappe.utils import convert_utc_to_system_timezone
     utc = dt.datetime.fromtimestamp(int(unix_seconds), tz=dt.UTC).replace(tzinfo=None)
     return convert_utc_to_system_timezone(utc).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def latest_inbound(messages):
-    inbound = [m for m in messages if m["direction"] == "in"]
-    return inbound[-1] if inbound else None
 
 
 def save_last_inbound(creator, message):
@@ -214,49 +174,3 @@ def save_last_inbound(creator, message):
                         update_modified=False)
     frappe.db.commit()
     return True
-
-
-@_whitelist
-def api_messages(conversation_id, page_token=None, creator=None):
-    """Message history. With creator: marks direction and stores the newest creator message."""
-    _require("KOC Creator", "read", creator)
-    if _is_mock():
-        return {"messages": [], "next_page_token": "", "mock_mode": True}
-    im_uid = frappe.db.get_value("KOC Creator", creator, "tiktok_im_uid") if creator else ""
-    out = list_messages(get_client(), conversation_id, 20, page_token or None, im_uid or "")
-    if creator and not page_token:
-        save_last_inbound(creator, latest_inbound(out["messages"]))
-    return out
-
-
-@_whitelist
-def api_send(creator, text, client_token):
-    """Send one text message to a creator. client_token makes a double click send once."""
-    _require("KOC Creator", "read", creator)
-    _require("KOC Message Outbox", "create")
-    text = str(text or "").strip()
-    if not text:
-        frappe.throw(_("Message text is required"))
-    if not str(client_token or "").strip():
-        frappe.throw(_("client_token is required"))
-    if _is_mock():
-        frappe.throw(_("Sending is off while KOC Settings mock mode is on"))
-    cache = frappe.cache()
-    base = f"ecentric_tiktok:im_send:{frappe.session.user}:{client_token}"
-    lock_key, result_key = cache.make_key(base + ":lock"), base + ":result"
-    if not cache.set(lock_key, "1", ex=SEND_DEDUP_SECONDS, nx=True):
-        return {**(cache.get_value(result_key) or {}), "duplicate": True}
-    try:
-        ids = creator_ids(creator)
-        client = get_client(allow_write=True)
-        conv = resolve_conversation(client, ids["creator_open_id"], ids["tiktok_im_uid"])
-        if not conv:
-            frappe.throw(_("No TikTok conversation found for this creator"))
-        result = {"conversation_id": conv["conversation_id"], **send_text(client, conv["conversation_id"], text)}
-    except Exception:
-        cache.delete(lock_key)
-        raise
-    cache.set_value(result_key, result, expires_in_sec=SEND_DEDUP_SECONDS)
-    frappe.get_doc("KOC Creator", creator).add_comment(
-        "Info", _("TikTok message sent: {0}").format(text[:200]))
-    return result

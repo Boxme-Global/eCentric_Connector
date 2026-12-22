@@ -559,7 +559,7 @@ def campaign_automation(campaign, automation=None):
     new = _automation(_json(automation, None))
     if new is None:
         return dict(_automation(policy.get("automation")) or AUTOMATION_DEFAULT, steps_on=_auto_steps_on())
-    policy["automation"] = new  # other keys (step_channels for the outbox router) stay as they are
+    policy["automation"] = new  # other keys stay as they are
     frappe.db.set_value("KOC Campaign", campaign, "notification_policy_json", json.dumps(policy, ensure_ascii=False))
     frappe.db.commit()
     return new
@@ -576,7 +576,7 @@ def campaign_payload(campaign, payload=None):
         return clean_payload(policy.get("payload"))
     if not isinstance(new, dict):
         frappe.throw(_("Invalid message values"))
-    policy["payload"] = clean_payload(new)  # automation / step_channels stay as they are
+    policy["payload"] = clean_payload(new)  # automation and other keys stay as they are
     frappe.db.set_value("KOC Campaign", campaign, "notification_policy_json", json.dumps(policy, ensure_ascii=False))
     frappe.db.commit()
     return policy["payload"]

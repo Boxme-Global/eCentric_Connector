@@ -80,15 +80,14 @@ Mỗi module có hàm pure + một `FrappeStore`/endpoint mỏng.
 
 | Thư mục | Vai trò | File chính |
 | --- | --- | --- |
-| `tiktok/` | Hạ tầng TikTok | `client.py` (ký request, giãn cách, cool-down sau 429, chặn ghi), `gateway.py` (ký HMAC, quy đổi basis point, khử trùng đơn 4 nguồn), `webhook.py`, `token_vault.py` (làm mới token, **tắt mặc định**), `video_verify.py` (xác thực link video qua oEmbed), `status_api.py` |
+| `tiktok/` | Hạ tầng TikTok | `client.py` (ký request, giãn cách, cool-down sau 429, chặn ghi), `gateway.py` (ký HMAC, quy đổi basis point, khử trùng đơn 4 nguồn), `webhook.py`, `token_vault.py` (làm mới token, **tắt mặc định**), `status_api.py` |
 | `affiliate/` | Nghiệp vụ TikTok Shop | `creators.py` (WS1 tìm creator), `collab.py` (WS2 lời mời hợp tác), `im.py` (WS3 tin nhắn), `sync.py` (WS4 mẫu + đơn), `tap.py` (WS6 đọc dữ liệu TAP) |
 | `outreach/` | Đợt gửi đa kênh | `plan.py` (pure: chọn kênh, chọn mẫu tin, loại trừ), `api.py` (endpoint), `dispatch.py` (gửi job), `report.py` (phễu) |
-| `adapters/` | Kênh gửi | `zns.py`, `zalo.py`, `tiktok_im.py`; thêm `email_portal`, `inbox`, `r2_storage`, `shipping_3pl` (bật bằng cờ) |
+| `adapters/` | Kênh gửi | `zns.py`, `zalo_token.py`, `tiktok_im.py` |
 | `audiences/` | Nhóm KOC + AI | `registry.py` (danh mục field), `compiler.py` (điều kiện → SQL có tham số), `scorer.py` (điểm 6 trục), `api.py`, `ai.py` (AI có hạn mức), `planner*.py` + `forecast.py` (AI gợi ý KOC + dự báo), `calibration.py`, `tasks.py` (hook DocType, quyền) |
-| `messaging/` | Outbox cũ | `outbox.py` (dedupe, giờ yên lặng, thử lại ≤48h), `router.py` (chọn kênh theo cấu hình) |
+| `messaging/` | Tin nhắn hành trình | `lifecycle.py`, `lifecycle_api.py`, `sla.py` (nhắc hạn đăng video) |
 | `koc_ops/` | Báo cáo + Desk | `region_aggregator.py` (doanh số theo tỉnh), 5 Desk Page |
-| `utils/` | Tiện ích | `cost_guard.py` (chặn lộ chi phí cho Brand), `deal_token.py` (ký link chốt deal), `excel_io.py` |
-| `ai/` | `brief_matcher.py` | Brief → danh sách KOC theo tỉnh, không gửi PII |
+| `utils/` | Tiện ích | `cost_guard.py` (chặn lộ chi phí cho Brand) |
 
 **Desk Pages:** `koc-creator-hub`, `koc-deal-desk`, `koc-sample-pipeline`, `koc-video-monitor`, `koc-analytics`.
 
@@ -472,8 +471,7 @@ Gọi qua `POST /api/method/ecentric_tiktok.<module>.<hàm>`. Mọi endpoint ki�
 
 | Module | Hàm | Mục đích | Quyền |
 | --- | --- | --- | --- |
-| `affiliate.creators` | `api_filters`, `api_search`, `api_detail`, `api_save_shortlist` | Tìm creator TikTok, lưu shortlist (≤ 50) | Ops |
-| `affiliate.im` | `api_conversations`, `api_messages`, `api_send` | Hội thoại TikTok với creator | Theo quyền DocType |
+| `affiliate.creators` | `api_search`, `api_save_shortlist` | Tìm creator TikTok, lưu shortlist (≤ 50) | Ops |
 | `outreach.api` | `wave_preview`, `wave_start`, `wave_sources`, `wave_report`, `campaign_automation`, `zns_templates` | Đợt gửi đa kênh | Ghi `KOC Broadcast Campaign` + đọc chiến dịch |
 | `audiences.api` | `list_creators`, `get_creator_detail`, `get_field_catalog` | Creator Hub | Theo vai trò KOC |
 | `audiences.api` | `list_audiences`, `preview_segment`, `save_audience`, `clone_audience`, `delete_audience`, `toggle_star` | Nhóm KOC | Theo vai trò KOC |
@@ -482,8 +480,6 @@ Gọi qua `POST /api/method/ecentric_tiktok.<module>.<hàm>`. Mọi endpoint ki�
 | `audiences.api` | `ai_define_segment`, `ai_analyze_audience`, `smart_match_campaign`, `get_ai_status`, `test_ai_provider_connection` | AI cho nhóm KOC | Theo vai trò + hạn mức |
 | `audiences.api` | `koc_plan_access/start/status/more/recount/add_audience/segment_detail/save` | AI gợi ý KOC | Quyền tạo `KOC Segment` |
 | `tiktok.status_api` | `api_rate_status` | Giãn cách đang áp dụng + số lần 429 hôm nay | Đọc `KOC Settings` |
-| `tiktok.video_verify` | `verify_and_record_video` | Xác thực link video + `@handle` | Người dùng đăng nhập |
-| `ai.brief_matcher` | `match_campaign_brief` | Brief → shortlist theo tỉnh | Người dùng đăng nhập |
 | `tiktok.webhook` | `receive_tiktok_webhook` | Nhận webhook chuyển tiếp | Guest, xác thực bằng chữ ký |
 
 ## 7. Tác vụ nền và lịch chạy
@@ -495,10 +491,8 @@ Nguồn: `ecentric_tiktok/hooks.py`. Giờ theo múi giờ site.
 | `*/30 * * * *` | `affiliate.sync.poll` | Đơn affiliate + mẫu đang mở |
 | `*/5 * * * *` | `outreach.dispatch.dispatch_waiting` | Gửi job Zalo OA / ZNS / TikTok trong khung giờ |
 | `30 3 * * *` | `affiliate.sync.poll_deep` | Quét lại 60 ngày |
-| `0 4 * * *` | `tiktok.gateway.sync_shoppable_video_stats` | Chỉ số video (khung, bỏ qua khi mock) |
 | `0 4 * * *` | `audiences.tasks.refresh_segment_counts` | Đếm lại số KOC mỗi nhóm |
 | `0 4 * * *` | `koc_ops.region_aggregator.sync_creator_region_metrics` | Doanh số theo tỉnh |
-| `0 4 * * *` | `messaging.outbox.dispatch_outbox_cycle` | Outbox cũ (nhắc SLA) |
 | `0 4 * * *` | `audiences.calibration.refresh_forecast_calibration` | Hiệu chỉnh dự báo theo lịch sử |
 | `0 4 * * *` | `audiences.calibration.cleanup_stale_plan_drafts` | Xoá bản nháp AI bỏ dở |
 
@@ -527,7 +521,6 @@ Công tắc trong `KOC Settings`:
 | `mock_mode` | `1` = không gửi gì ra ngoài, job đánh `Skipped`, sync dừng sớm. `0` = gọi thật (quyết định của chủ hệ thống) |
 | `enable_tiktok_im`, `enable_zalo_api` | Bật kênh TikTok IM / Zalo |
 | `msg_send_window_start/end` | Khung giờ gửi mặc định (08:00–21:00 nếu trống) |
-| `enable_r2_storage`, `enable_boxme_api`, `enable_3pl_api`, `enable_batch_cache` | Adapter phụ |
 
 ## 9. An toàn, quyền và quy tắc
 

@@ -86,6 +86,34 @@ class ProbeTests(unittest.TestCase):
             enq.assert_not_called()
 
 
+class StoredReportTests(unittest.TestCase):
+    def setUp(self):
+        self.store = {}
+        self.db = mock.Mock()
+        self.db.set_default.side_effect = self.store.__setitem__
+        self.db.get_default.side_effect = self.store.get
+        patches = (mock.patch.object(cp.frappe, "db", self.db, create=True),
+                   mock.patch.object(cp.frappe, "get_roles", return_value=["System Manager"]),
+                   mock.patch.object(cp.frappe, "enqueue", create=True))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_calls_spent_are_stored_as_they_happen(self):
+        seen = []
+        cp.run(FakeClient(), lambda handles: {}, sleep=lambda s: None, on_call=lambda p: seen.append(p.calls))
+        self.assertEqual(seen, list(range(1, 36)))
+
+    def test_running_blocks_a_second_start_until_it_goes_stale(self):
+        cp.api_probe_start("123")
+        self.assertEqual(cp.api_probe_report()["calls"], 0)
+        with self.assertRaisesRegex(Exception, "already running"):
+            cp.api_probe_start("123")
+        with mock.patch.object(cp.time, "time", return_value=cp.time.time() + cp.JOB_TIMEOUT + 1):
+            self.assertEqual(cp.api_probe_start("123"), {"status": "running"})
+        self.assertEqual(self.db.commit.call_count, 2)
+
+
 class UnknownGmvPatchTests(unittest.TestCase):
     def test_updates_only_the_invented_value(self):
         with mock.patch.object(patch, "frappe") as f:

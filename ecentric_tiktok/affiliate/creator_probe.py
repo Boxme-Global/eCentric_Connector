@@ -22,8 +22,7 @@ DETAIL_GAP = 5
 SEARCH_PLAN = ((None, 10), ("GMV_RANGE_0_100", 4))  # (gmv range, pages)
 DETAILS = 20
 JOB_TIMEOUT = 3000
-REPORT_KEY = "creator_probe:report"
-REPORT_TTL = 7 * 86400
+REPORT_KEY = "creator_probe_report"  # tabDefaultValue: survives a cache flush or restart, unlike redis
 DETAIL_FIELDS = ("gmv", "video_gmv", "live_gmv", "units_sold", "avg_commission_rate", "category_gmv_distribution",
                  "top_collaborated_brand_ids", "follower_age", "follower_gender", "follower_location", "post_rate",
                  "pps", "rating", "gpm")
@@ -36,8 +35,8 @@ class _Stop(Exception):
 
 
 class Probe:
-    def __init__(self, client, sleep=time.sleep):
-        self.client, self.sleep = client, sleep
+    def __init__(self, client, sleep=time.sleep, on_call=None):
+        self.client, self.sleep, self.on_call = client, sleep, on_call
         self.calls = self.n429 = self.step = self.clean = 0
         self.errors, self.gap_log = [], []
 
@@ -47,6 +46,8 @@ class Probe:
         if self.calls >= MAX_CALLS:
             raise _Stop("call budget used")
         self.calls += 1
+        if self.on_call:  # recorded before the request, so a killed job still shows what it spent
+            self.on_call(self)
         try:
             return self.client.request(method, path, query, body)
         except OSError as exc:  # network trouble: keep what was measured so far
@@ -119,9 +120,9 @@ def compare_gmv(rows, pool):
             "median_ratio": round(ratios[len(ratios) // 2], 2) if ratios else None}
 
 
-def run(client, pool_gmv, sleep=time.sleep):
+def run(client, pool_gmv, sleep=time.sleep, on_call=None):
     """Run the plan and return the report. pool_gmv(handles) -> {handle_norm: gmv_median}."""
-    p = Probe(client, sleep)
+    p = Probe(client, sleep, on_call)
     report = {"status": "done", "searches": []}
     creators, details = {}, []
     try:
@@ -170,7 +171,8 @@ def _assert_system_manager():
 
 
 def _save(report):
-    frappe.cache().set_value(REPORT_KEY, json.dumps(report), expires_in_sec=REPORT_TTL)
+    frappe.db.set_default(REPORT_KEY, json.dumps(report))
+    frappe.db.commit()
 
 
 def _pool_gmv(handles):
@@ -184,13 +186,19 @@ def _pool_gmv(handles):
 
 def run_job(shop_id):
     from ecentric_tiktok.affiliate.seller import client_for_shop
+    state = {"status": "running", "shop_id": shop_id, "started_at": int(time.time()), "calls": 0}
+
+    def progress(p):
+        state.update(calls=p.calls, rate_limited=p.n429, errors=p.errors[:10])
+        _save(state)
+
     try:
         client = copy.copy(client_for_shop(shop_id))  # own copy: sending code keeps its retry setting
         client._max_429 = 0
-        _save(dict(run(client, _pool_gmv), shop_id=shop_id))
+        _save(dict(run(client, _pool_gmv, on_call=progress), shop_id=shop_id))
     except Exception as exc:  # noqa: BLE001 - the caller reads the reason from the report
         frappe.log_error(title="Creator probe", message=frappe.get_traceback())
-        _save({"status": "failed", "reason": type(exc).__name__, "shop_id": shop_id})
+        _save(dict(state, status="failed", reason=type(exc).__name__))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -200,10 +208,10 @@ def api_probe_start(shop_id):
     shop_id = str(shop_id or "").strip()
     if not shop_id.isdigit():
         frappe.throw(frappe._("Enter a TikTok shop id."))
-    if (api_probe_report() or {}).get("status") == "running":
+    last = api_probe_report() or {}
+    if last.get("status") == "running" and time.time() - last.get("started_at", 0) < JOB_TIMEOUT:
         frappe.throw(frappe._("A test is already running."))
-    frappe.cache().set_value(REPORT_KEY, json.dumps({"status": "running", "shop_id": shop_id}),
-                             expires_in_sec=JOB_TIMEOUT)
+    _save({"status": "running", "shop_id": shop_id, "started_at": int(time.time()), "calls": 0})
     frappe.enqueue("ecentric_tiktok.affiliate.creator_probe.run_job", queue="long", timeout=JOB_TIMEOUT,
                    shop_id=shop_id)
     return {"status": "running"}
@@ -212,5 +220,5 @@ def api_probe_start(shop_id):
 @frappe.whitelist()
 def api_probe_report():
     _assert_system_manager()
-    raw = frappe.cache().get_value(REPORT_KEY)
+    raw = frappe.db.get_default(REPORT_KEY)
     return json.loads(raw) if raw else None

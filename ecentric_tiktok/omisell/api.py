@@ -326,6 +326,9 @@ def _refresh_shops(doc, keep_selection=True):
     doc.shops_json = json.dumps(shops, ensure_ascii=False)
     doc.product_count = sum(int(s.get("product_count") or 0) for s in shops if s["selected"])
     doc.last_sync_at = frappe.utils.now_datetime()
+    # A token refresh during the calls above wrote the new expiry to the row; saving this older
+    # copy would put the old one back and make every later sync rotate the refresh token again.
+    doc.token_expires_at = frappe.db.get_value(DT, doc.name, "token_expires_at") or doc.token_expires_at
     doc.save(ignore_permissions=True)
 
 

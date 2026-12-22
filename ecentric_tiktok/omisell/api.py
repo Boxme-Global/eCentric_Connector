@@ -144,6 +144,8 @@ def _tiktok_shop_ids(org):
 def _view(doc):
     base = {k: doc.get(k) for k in ("name", "organization", "status", "business_id", "business_name",
                                        "country", "connected_at", "last_sync_at", "product_count", "last_error")}
+    # Stored in English (a cron writes it); shown in the reader's language.
+    base["last_error"] = _(doc.last_error) if doc.last_error else ""
     base["connected_by"] = frappe.utils.get_fullname(doc.connected_by) if doc.connected_by else ""
     return connect.public_view(base, connect.loads_shops(doc.shops_json))
 
@@ -286,6 +288,10 @@ def oauth_callback(code=None, state=None, error=None, iss=None, **kwargs):
     return _redirect({"omisell": "shops", "connection": doc.name})
 
 
+# Brand-facing (shown on /brand/settings through _view); English source, translated via Translation.
+NO_VN_BUSINESS = "No Vietnam business was chosen. Disconnect, connect again and tick your Vietnam business."
+
+
 def _read_shops(doc, client):
     """The grant's shops. A grant over several businesses names none: try each VN business and keep
     the first that answers (OmiCare does the same); the business is saved on the connection."""
@@ -306,7 +312,7 @@ def _read_shops(doc, client):
             doc.business_name = b.get("name") or b.get("business_name") or doc.business_name
             doc.country = "VN"
             return shops
-        raise OmisellError("No Vietnam business in this Omisell access has shops.")
+        raise OmisellError(NO_VN_BUSINESS)
 
 
 def _refresh_shops(doc, keep_selection=True):

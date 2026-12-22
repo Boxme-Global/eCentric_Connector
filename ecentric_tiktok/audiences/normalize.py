@@ -78,7 +78,10 @@ def parse_bulk_identifiers(raw_input):
 
 
 def compute_effective_gmv(gmv_median, gmv_range=None):
-    """Return numeric GMV if exact > 0, else parse lower bound of gmv_range in VND."""
+    """Return numeric GMV if exact > 0, else the lower bound of a closed gmv_range in VND, else 0 (unknown).
+
+    An open range such as "1M₫+" only says "above the floor". Reading it as 1,000,000 invented a GMV,
+    so it counts as unknown."""
     try:
         val = float(gmv_median or 0)
         if val > 0:
@@ -87,7 +90,7 @@ def compute_effective_gmv(gmv_median, gmv_range=None):
         pass
 
     rng = str(gmv_range or "").strip()
-    if not rng or rng in ("0", "-", "--", "N/A"):
+    if not rng or rng in ("0", "-", "--", "N/A") or rng.endswith("+"):
         return 0.0
     m = RANGE_TOKEN_RE.search(rng.replace(",", ""))
     if not m:

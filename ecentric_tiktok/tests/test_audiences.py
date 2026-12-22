@@ -126,6 +126,10 @@ class AudiencesTests(unittest.TestCase):
         self.assertEqual(kinds[1], ("id", "7494924841993537974"))
         self.assertEqual(compute_effective_gmv(0, "10M-50M"), 10_000_000.0)
         self.assertEqual(compute_effective_gmv(250000000, "10M-50M"), 250000000.0)
+        self.assertEqual(compute_effective_gmv(0, "1M₫+"), 0.0)  # open range = unknown, not 1,000,000
+        self.assertEqual(compute_effective_gmv(None, "1M+"), 0.0)
+        self.assertEqual(compute_effective_gmv(5_000_000, "1M₫+"), 5_000_000.0)
+        self.assertEqual(compute_effective_gmv(0, "500K₫-1M₫"), 500_000.0)
         self.assertEqual(
             build_primary_contact_preview([
                 {"channel": "Email", "value": "lo****@gmail.com"},
@@ -251,7 +255,7 @@ class AudiencesTests(unittest.TestCase):
         koc_creator_before_save(doc)
         self.assertEqual(doc["is_system_blacklisted"], 1)
         self.assertEqual(doc["handle_norm"], "tester")
-        self.assertEqual(doc["effective_gmv"], 1_000_000.0)
+        self.assertEqual(doc["effective_gmv"], 0.0)  # "1M+" is unknown
         self.assertEqual(koc_creator_permission_query("mgr@ecentric.vn"), "")
 
         frappe_stub._roles = {"KOC User"}

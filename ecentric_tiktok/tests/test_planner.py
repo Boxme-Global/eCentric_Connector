@@ -1067,7 +1067,7 @@ class PriorityTierTests(unittest.TestCase):
     def test_tiers_still_valid_without_any_campaign_context(self):
         segs = planner_ai.priority_segments({})
         self.assertEqual(len(self._fields(segs[0])), 2)  # no fit group
-        self.assertEqual(self._fields(segs[2]), [[("effective_gmv", ">", 0)]])
+        self.assertEqual(self._fields(segs[2]), [[("effective_gmv", ">", 0), ("units_sold", ">", 0)]])
 
 
 class ProductFitRankTests(unittest.TestCase):

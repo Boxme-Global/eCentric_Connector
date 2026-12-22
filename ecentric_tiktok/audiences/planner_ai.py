@@ -406,7 +406,9 @@ def priority_segments(target):
         p1.append(fit)
     p2 = [{"conditions": [{"field": "tap_has_sales", "op": "=", "value": 1}] + _ecentric_conds()
            + [{"field": "ecentric_client_shop_count", "op": ">=", "value": 1}]}]
-    p3 = ([fit] if fit else []) + [{"conditions": [{"field": "effective_gmv", "op": ">", "value": 0}]}]
+    # effective_gmv 0 = unknown, so units sold also proves a seller
+    p3 = ([fit] if fit else []) + [{"conditions": [{"field": "effective_gmv", "op": ">", "value": 0},
+                                                   {"field": "units_sold", "op": ">", "value": 0}]}]
     specs = (
         (1, "p1_ecentric_gmv", "eCentric proven sellers", "Worked with eCentric (TAP or MCN) with measurable GMV and fit this product or category.",
          "Highest priority: proven sales through eCentric, ranked product fit first, then category fit.", p1),

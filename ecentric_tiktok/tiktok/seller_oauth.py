@@ -3,7 +3,7 @@
 The app's Redirect URL serves two systems. Only an authorization that eCentric opened (state "ec1.<nonce>", nonce
 kept server-side for 15 minutes, used once) is exchanged here; every other callback is sent on, untouched, to the
 store-operations system's URL (site config tiktok_forward_callback_url) so its flow keeps working.
-eCentric never refreshes these tokens here (token_vault.refresh is off by default).
+These tokens are refreshed daily by seller_refresh.py; tokens shared with another system are never refreshed.
 """
 import datetime as dt
 import json

@@ -103,7 +103,7 @@ SEGMENT_FIELDS = {
         {
             "key": "effective_gmv", "label": "Effective GMV (VND)", "group": "performance",
             "value_type": "number", "column": "effective_gmv", "operators": NUMERIC_OPS,
-            "ai_hint": "Coalesced median GMV or lower bound of gmv_range in VND",
+            "ai_hint": "Median GMV, else lower bound of a closed GMV range, in VND; 0 = unknown, not zero sales",
         },
         {
             "key": "gmv_median", "label": "Exact Median GMV (VND)", "group": "performance",

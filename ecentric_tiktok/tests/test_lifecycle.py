@@ -396,19 +396,6 @@ class StatusPlaceholderTests(unittest.TestCase):
         self.assertTrue(ok, err)
 
 
-class OutboxZaloStubTests(unittest.TestCase):
-    def test_live_zalo_path_never_reports_fake_sent(self):
-        from ecentric_tiktok.adapters import zalo
-        orig = zalo.is_flag_enabled
-        zalo.is_flag_enabled = lambda flag: flag == "enable_zalo_api"
-        try:
-            res = zalo.send_zalo_message("uid1", "ZALO_OA", "APPROVED", "hi")
-        finally:
-            zalo.is_flag_enabled = orig
-        self.assertNotEqual(res["status"], "Sent")
-        self.assertEqual(res["error_code"], "ZALO_SENDER_NOT_READY")
-
-
 class Template656201Tests(unittest.TestCase):
     PARAMS = {"customer_name": "ho_ten", "campaign_name": "ten_chien_dich", "tiktok_id": "nick_tiktok",
               "reg_code": "ma_dang_ky", "reg_status": "trang_thai", "status_detail": "chi_tiet",

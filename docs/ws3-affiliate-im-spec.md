@@ -24,7 +24,7 @@ API (offline OAS trong `tts-openapi-guide`), gọi qua `TikTokClient` của WS0,
 | Gửi tin TEXT | `POST /affiliate_seller/202412/conversations/{id}/messages` | ghi |
 
 Code:
-- `ecentric_tiktok/affiliate/im.py`: hàm thuần nhận `client` (`list_conversations`, `list_messages`, `send_text`, `get_or_create_conversation`, `find_conversation_by_im_id`, `resolve_conversation`) + 3 endpoint Frappe:
+- `ecentric_tiktok/affiliate/im.py`: hàm thuần nhận `client` (`list_conversations`, `list_messages`, `send_text`, `get_or_create_conversation`, `find_conversation_by_im_id`, `resolve_conversation`) + 3 endpoint Frappe (đã gỡ 2026-12-22 vì chưa có màn hình nào gọi; xem lịch sử git khi làm giao diện):
   - `api_conversations(page_token)`, `api_messages(conversation_id, page_token, creator_im_id)`: cần quyền đọc `KOC Creator`.
   - `api_send(creator, text, client_token)`: cần quyền đọc creator đó + tạo `KOC Message Outbox`; khoá Redis theo `client_token` 10 phút (chống bấm 2 lần); ghi Comment vào `KOC Creator` (ai gửi, nội dung 200 ký tự đầu).
 - `adapters/tiktok_im.py`: `mock_mode=1` không gọi gì; `mock_mode=0` gửi thật, trả `provider_message_id`. Lỗi → trạng thái Outbox:

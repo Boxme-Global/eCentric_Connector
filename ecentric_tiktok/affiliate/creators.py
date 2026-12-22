@@ -435,17 +435,6 @@ def _exclude_blacklisted(cards):
 
 
 @frappe.whitelist()
-def api_filters():
-    """Market-specific filter values (creator level, language) for the search form. Cached 24 h."""
-    from ecentric_tiktok.audiences.api import _assert_internal_ops_user
-    _assert_internal_ops_user()
-    try:
-        return _cached_filters(_client())
-    except Exception as exc:  # noqa: BLE001
-        _raise_friendly(exc)
-
-
-@frappe.whitelist()
 def api_search(criteria=None, page_token=None, search_key=None):
     """Search the TikTok creator marketplace (VN). First call returns up to 20 eligible creators using at
     most 3 API calls; pass page_token + search_key to load more. Blacklisted creators are removed."""
@@ -471,16 +460,6 @@ def api_search(criteria=None, page_token=None, search_key=None):
     for c in res["creators"]:
         cache.set_value(f"ws1:card:{user}:{c['open_id']}", json.dumps(c), expires_in_sec=SEARCH_CACHE_TTL)
     return res
-
-
-@frappe.whitelist()
-def api_detail(open_id):
-    from ecentric_tiktok.audiences.api import _assert_internal_ops_user
-    _assert_internal_ops_user()
-    try:
-        return fetch_detail(_client(), open_id)
-    except Exception as exc:  # noqa: BLE001
-        _raise_friendly(exc)
 
 
 def upsert_creator(card, now=None):

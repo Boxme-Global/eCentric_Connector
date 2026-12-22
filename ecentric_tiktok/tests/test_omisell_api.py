@@ -365,6 +365,23 @@ class TestBusinesses(unittest.TestCase):
         self.assertEqual(client.shops.call_count, 1)  # MY/HK businesses are never read
 
 
+class TestSyncKeepsRefreshedExpiry(unittest.TestCase):
+    def test_save_after_a_refresh_does_not_restore_the_old_expiry(self):
+        f = fake_frappe()
+        f._store["C1"] = {"organization": "ORG-A", "status": "Connected", "token_expires_at": "old"}
+        f.db.get_value = lambda dt, name, field: f._store[name][field]
+        client = mock.Mock()
+
+        def shops():
+            f.db.set_value(api.DT, "C1", "token_expires_at", "new")  # what fresh_access_token does
+            return []
+
+        client.shops.side_effect = shops
+        with mock.patch.object(api, "frappe", f), mock.patch.object(api, "_client", return_value=client):
+            api._refresh_shops(f.get_doc(api.DT, "C1"))
+        self.assertEqual(f._store["C1"]["token_expires_at"], "new")
+
+
 class TestRegister(unittest.TestCase):
     def test_only_system_manager(self):
         f = fake_frappe()

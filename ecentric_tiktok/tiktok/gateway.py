@@ -4,11 +4,6 @@ import hmac
 import json
 from urllib.parse import urlencode
 
-try:
-    import frappe
-except ImportError:  # Offline unit-test mode
-    frappe = None
-
 REALM_PRIORITY = {"TSP_SELLER": 4, "TAP": 3, "MCN": 2, "CREATOR": 1}
 
 SCOPE_FEATURE_MAP = {
@@ -94,22 +89,3 @@ def deduplicate_order_items(raw_events):
             row["settled_nmv_amount"] = 0
         results.append(row)
     return results
-
-
-def sync_orders_4_realms():
-    """Scheduled 30m worker stub: skips cleanly while KOC Settings.mock_mode == 1."""
-    if not frappe:
-        return {"skipped": "no frappe context"}
-    if int(frappe.db.get_single_value("KOC Settings", "mock_mode") or 0) == 1:
-        return {"skipped": "mock_mode=1"}
-    apps = frappe.get_all("TikTok App", filters={"is_active": 1, "mock_mode": 0}, fields=["name"])
-    return {"synced_apps": [a["name"] for a in apps]}
-
-
-def sync_shoppable_video_stats():
-    """Scheduled 1h worker stub: skips cleanly while KOC Settings.mock_mode == 1."""
-    if not frappe:
-        return {"skipped": "no frappe context"}
-    if int(frappe.db.get_single_value("KOC Settings", "mock_mode") or 0) == 1:
-        return {"skipped": "mock_mode=1"}
-    return {"status": "ready"}

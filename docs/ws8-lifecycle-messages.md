@@ -18,8 +18,8 @@ The CRM is the only system of record. The older stand-alone creator-links tool i
 | Stages of a registration | `KOC Campaign Member.stage` | live |
 | Queue with dedup, stale check, retry | `KOC Message Outbox` (event_type, expected_stage, dedup_key, retry_count) | live, nothing enqueues yet |
 | Per-channel switch, quiet hours, events | `KOC Channel Config` (7 rows) | live, Zalo rows off |
-| Dispatcher | `messaging/outbox.py` `process_outbox_item`, `dispatch_outbox_cycle` | runs daily 04:00 only |
-| Due-soon / overdue / missing videos | `outbox.compute_sla_reminders` | not scheduled |
+| Dispatcher | `messaging/outbox.py` | removed 2026-12-22: nothing ever enqueued; jobs go through `outreach/dispatch.py` |
+| Due-soon / overdue / missing videos | `messaging/sla.py` `compute_sla_reminders` | used by `lifecycle.emit_lifecycle_events` |
 | ZNS sender by phone | `adapters/zns.py` `send_zns` | built, not wired to the outbox |
 | Approved ZNS templates | `KOC ZNS Template` | live, empty |
 | Zalo personal friend map | `KOC Zalo Relationship` (is_friend, is_blocked, sender) | live |

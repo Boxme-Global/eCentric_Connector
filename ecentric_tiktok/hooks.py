@@ -40,10 +40,8 @@ scheduler_events = {
         # Zalo OA token (~25 h): refresh every 6 h when zalo_app_id/secret + refresh token are in site config
         "10 */6 * * *": ["ecentric_tiktok.adapters.zalo_token.refresh_oa_token"],
         "0 4 * * *": [
-            "ecentric_tiktok.tiktok.gateway.sync_shoppable_video_stats",
             "ecentric_tiktok.audiences.tasks.refresh_segment_counts",
             "ecentric_tiktok.koc_ops.region_aggregator.sync_creator_region_metrics",
-            "ecentric_tiktok.messaging.outbox.dispatch_outbox_cycle",
             "ecentric_tiktok.audiences.calibration.refresh_forecast_calibration",
             "ecentric_tiktok.audiences.calibration.cleanup_stale_plan_drafts",
         ],

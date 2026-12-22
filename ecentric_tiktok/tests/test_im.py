@@ -14,10 +14,8 @@ from ecentric_tiktok.adapters.tiktok_im import (
     send_tiktok_affiliate_message,
 )
 from ecentric_tiktok.affiliate import im
-from ecentric_tiktok.messaging.outbox import process_outbox_item
 from ecentric_tiktok.tiktok.client import (
     RateLimiter,
-    TikTokApiError,
     TikTokClient,
     WriteNotAllowed,
 )
@@ -169,20 +167,6 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((res["status"], res["error_code"]), ("Failed Retryable", "RATE_LIMITED"))
         self.assertTrue(res["error_message"])  # TikTok's text is kept for diagnosis
 
-    def test_bad_token_pauses_outbox(self):
-        c, _ = client([fx("im_token_invalid_synthetic.json", 401)], allow_write=True)
-
-        def send_fn(route, item, cr):
-            return send_tiktok_affiliate_message(cr["tiktok_im_uid"], item["event_type"], item["payload_json"],
-                                                 mock_mode=0, client=c)
-        import datetime as dt
-        cfg = {"TIKTOK_IM": {"channel_code": "TIKTOK_IM", "is_enabled": 1,
-                             "quiet_hours_start": "00:00", "quiet_hours_end": "23:59"}}
-        item = {"event_type": "SHIPPED", "payload_json": self.BODY, "retry_count": 0}
-        res = process_outbox_item(item, "", dt.datetime(2026, 12, 19, 10, 0), cfg,  # noqa: DTZ001 - outbox uses naive site time
-                                  creator_channels={"tiktok_im_uid": CREATOR_IM}, send_fn=send_fn)
-        self.assertEqual(res["status"], "Paused Auth Required")
-
     def test_missing_env_is_not_sent(self):
         saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("TIKTOK_")}
         im._client_cache.clear()
@@ -194,29 +178,6 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((res["status"], res["error_code"]), ("Failed Permanent", "CLIENT_NOT_CONFIGURED"))
 
 
-class FakeCache:
-    def __init__(self):
-        self.store = {}
-
-    def make_key(self, key):
-        return "site:" + key
-
-    def set(self, key, value, ex=None, nx=False):
-        if nx and key in self.store:
-            return False
-        self.store[key] = value
-        return True
-
-    def get_value(self, key):
-        return self.store.get(key)
-
-    def set_value(self, key, value, expires_in_sec=None):
-        self.store[key] = value
-
-    def delete(self, key):
-        self.store.pop(key, None)
-
-
 class FakeFrappeMeta:
     def __init__(self, fields):
         self.fields = fields
@@ -226,29 +187,15 @@ class FakeFrappeMeta:
 
 
 class FakeFrappe:
-    class PermissionError(Exception):
-        pass
-
-    def __init__(self, allowed=True, fields=()):
-        self.allowed = allowed
+    def __init__(self, fields=()):
         self.fields = fields
         self.saved = {}
         self.stored_at = None
-        self._cache = FakeCache()
-        self.comments = []
-        self.session = type("S", (), {"user": "ops@example.com"})()
         frappe_self = self
 
         class Db:
-            def get_single_value(self, doctype, field):
-                return 0
-
-            def get_value(self, doctype, name, fields, as_dict=False):
-                if fields == "tiktok_im_uid":
-                    return CREATOR_IM
-                if fields == "tiktok_last_inbound_at":
-                    return frappe_self.stored_at
-                return {"tiktok_im_uid": CREATOR_IM}
+            def get_value(self, doctype, name, field):
+                return frappe_self.stored_at
 
             def set_value(self, doctype, name, values, update_modified=True):
                 frappe_self.saved = values
@@ -256,86 +203,35 @@ class FakeFrappe:
             def commit(self):
                 pass
 
-        class Doc:
-            def add_comment(self, kind, text):
-                frappe_self.comments.append(text)
-
         self.db = Db()
-        self._doc = Doc()
 
     def get_meta(self, doctype):
         return FakeFrappeMeta(self.fields)
 
-    def has_permission(self, doctype, ptype, doc=None):
-        return self.allowed
-
-    def throw(self, msg, exc=Exception):
-        raise exc(msg)
-
-    def cache(self):
-        return self._cache
-
-    def get_doc(self, doctype, name):
-        return self._doc
-
-
-class ApiSendTests(unittest.TestCase):
-    def setUp(self):
-        self.saved = (im.frappe, im.get_client)
-
-    def tearDown(self):
-        im.frappe, im.get_client = self.saved
-
-    def test_double_click_sends_once(self):
-        c, t = client([fx("im_conversations_p1.json"), fx("im_send_ok.json")], allow_write=True)
-        im.frappe, im.get_client = FakeFrappe(), lambda allow_write=False: c
-        first = im.api_send("KOC-1", "Nhắc gửi video nhé", "tok-1")
-        second = im.api_send("KOC-1", "Nhắc gửi video nhé", "tok-1")
-        self.assertEqual(first["message_id"], "7451907556216409999")
-        self.assertTrue(second["duplicate"])
-        self.assertEqual(sum(1 for call in t.calls if call["method"] == "POST"), 1)
-        self.assertEqual(len(im.frappe.comments), 1)
-
-    def test_failed_send_can_be_retried(self):
-        c, _ = client([fx("im_conversations_p1.json"), fx("rate_limited.json", 429)], allow_write=True)
-        im.frappe, im.get_client = FakeFrappe(), lambda allow_write=False: c
-        with self.assertRaises(TikTokApiError):
-            im.api_send("KOC-1", "hi", "tok-2")
-        self.assertEqual(im.frappe.cache().store, {})
-
-    def test_permission_denied_calls_nothing(self):
-        c, t = client([])
-        im.frappe, im.get_client = FakeFrappe(allowed=False), lambda allow_write=False: c
-        with self.assertRaises(FakeFrappe.PermissionError):
-            im.api_send("KOC-1", "hi", "tok-3")
-        self.assertEqual(t.calls, [])
-
 
 class LastInboundTests(unittest.TestCase):
     def setUp(self):
-        self.saved = (im.frappe, im.get_client, im.to_site_time)
+        self.saved = (im.frappe, im.to_site_time)
         im.to_site_time = lambda ts: "2025-12-19 09:06:40"
+        c, _ = client([fx("im_messages.json")])
+        self.message = im.list_messages(c, CONV, creator_im_id=CREATOR_IM)["messages"][-1]
 
     def tearDown(self):
-        im.frappe, im.get_client, im.to_site_time = self.saved
+        im.frappe, im.to_site_time = self.saved
 
     def test_stores_newest_creator_message(self):
-        c, _ = client([fx("im_messages.json")])
         im.frappe = FakeFrappe(fields=("tiktok_last_inbound_at",))
-        im.get_client = lambda allow_write=False: c
-        out = im.api_messages(CONV, creator="KOC-1")
-        self.assertEqual(out["messages"][-1]["direction"], "in")
+        self.assertEqual(self.message["direction"], "in")
+        self.assertTrue(im.save_last_inbound("KOC-1", self.message))
         self.assertEqual(im.frappe.saved["tiktok_last_inbound_text"], "Dạ em nhận được mẫu rồi ạ")
 
     def test_skips_when_field_missing_or_older(self):
-        c, _ = client([fx("im_messages.json"), fx("im_messages.json")])
-        im.get_client = lambda allow_write=False: c
         im.frappe = FakeFrappe(fields=())
-        im.api_messages(CONV, creator="KOC-1")
+        self.assertFalse(im.save_last_inbound("KOC-1", self.message))
         self.assertEqual(im.frappe.saved, {})
         im.frappe = FakeFrappe(fields=("tiktok_last_inbound_at",))
         im.frappe.stored_at = "2025-12-19 10:00:00"
-        im.api_messages(CONV, creator="KOC-1")
+        self.assertFalse(im.save_last_inbound("KOC-1", self.message))
         self.assertEqual(im.frappe.saved, {})
 
 

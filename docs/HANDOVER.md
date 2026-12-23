@@ -23,6 +23,13 @@ Main modules:
 | `outreach/` | Multi-channel outreach waves: plan, start, report (Ops only) |
 | `tiktok/webhook.py` | Receiver for webhooks forwarded by Omisell (see §5) |
 | `audiences/` | KOC segments, AI KOC planner, forecast |
+| `bridge.py`, `kernel.py`, `kernel_*.py` | Run the logic of `outreach/`, `messaging/` and `audiences/` from a Server Script ("engine") when it is enabled |
+| `ai_client.py` | AI provider keys, model allowlist and spending guard |
+
+**Engines.** Functions marked `@routed("<engine>")` run in the Server Script `koc_engine_<engine>` when that script is
+enabled, otherwise the code in this repo runs. Rollback = tick Disabled on the script. While both copies exist, a fix to
+routed code goes into both. An engine reaches this app only through `APP_EXPORTS` in `kernel.py`: never add a function
+that returns a token, key or site config there.
 
 ## 2. Configuration (site config, never in code or git)
 

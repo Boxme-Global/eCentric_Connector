@@ -12,6 +12,8 @@ import re
 
 import frappe
 
+from ecentric_tiktok.bridge import routed
+
 from .calibration import calib_for_category
 from .compiler import SegmentDefinitionError, compile_segment_where
 from .forecast import (
@@ -915,6 +917,7 @@ def _db_error_code(exc):
     return code if isinstance(code, int) else None
 
 
+@routed("audiences")
 def run_plan_job(plan_id, user, mode="initial"):
     state = {"stage": "brief", "snapshot": None}
     try:

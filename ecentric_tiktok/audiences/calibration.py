@@ -6,6 +6,8 @@ A multiplier is 1.0 (neutral) until history exists, then drifts toward it by Bay
 """
 import frappe
 
+from ecentric_tiktok.bridge import routed
+
 from .forecast import DEFAULT_CONFIG, effective_config, shrink_rate
 
 CACHE_KEY = "ec_plan:calib"
@@ -119,6 +121,7 @@ _HISTORY_SQL = (
 )
 
 
+@routed("audiences")
 def refresh_forecast_calibration():
     """Daily job: recompute and cache calibration. A failure leaves the previous cache untouched."""
     try:
@@ -161,6 +164,7 @@ _STALE_SQL = (
 )
 
 
+@routed("audiences")
 def cleanup_stale_plan_drafts():
     """Delete abandoned AI plan drafts (Draft, AI Curated List, untouched 7+ days, no members). Returns count."""
     deleted = 0

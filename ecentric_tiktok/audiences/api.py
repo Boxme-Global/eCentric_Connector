@@ -5,6 +5,8 @@ import time
 
 import frappe
 
+from ecentric_tiktok.bridge import routed
+
 from .ai import (
     ANALYSIS_MAX_TOKENS,
     DECISION_MAX_TOKENS,
@@ -151,6 +153,7 @@ def _parse_json_arg(val, default=None):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def get_field_catalog(entity_type="KOC"):
     """Return single-source SEGMENT_FIELDS catalog + lookup options for the visual builder."""
     _assert_internal_ops_user()
@@ -211,6 +214,7 @@ def get_field_catalog(entity_type="KOC"):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def list_creators(
     filters=None,
     q="",
@@ -348,6 +352,7 @@ def list_creators(
 
 
 @frappe.whitelist()
+@routed("audiences")
 def get_creator_detail(name):
     """Fetch full 360 Creator detail only when Drawer opens, respecting permlevel=1."""
     user = _assert_internal_ops_user()
@@ -419,6 +424,7 @@ def _ai_plan_draft_names():
 
 
 @frappe.whitelist()
+@routed("audiences")
 def list_audiences(tab="all", entity_type="", q=""):
     """List Segments & Lists using cached_count (zero per-row COUNT(*)), plus starred sidebar shortcuts."""
     _assert_internal_ops_user()
@@ -462,6 +468,7 @@ def list_audiences(tab="all", entity_type="", q=""):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def preview_segment(entity_type="KOC", definition_json=None, shop_context=""):
     """Compile a SegmentDefinitionV2 and return exact count + 10 lightweight preview rows."""
     user = _assert_internal_ops_user()
@@ -503,6 +510,7 @@ def preview_segment(entity_type="KOC", definition_json=None, shop_context=""):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def save_audience(
     name=None,
     segment_name="",
@@ -572,6 +580,7 @@ def save_audience(
 
 
 @frappe.whitelist()
+@routed("audiences")
 def clone_audience(name):
     """Clone any Segment/List (including read-only System Presets) into an editable copy."""
     _assert_ops_write_user()
@@ -627,6 +636,7 @@ def clone_audience(name):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def toggle_star(name, starred=1):
     _assert_ops_write_user()
     val = 1 if int(starred or 0) else 0
@@ -636,6 +646,7 @@ def toggle_star(name, starred=1):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def delete_audience(name):
     _assert_ops_write_user()
     doc = frappe.get_doc("KOC Segment", name)
@@ -648,6 +659,7 @@ def delete_audience(name):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def snapshot_segment_to_list(segment_name, new_list_name=""):
     """Freeze a Dynamic Segment's current matches into a new Static List (sync <=500, RQ >500)."""
     user = _assert_ops_write_user()
@@ -692,6 +704,7 @@ def snapshot_segment_to_list(segment_name, new_list_name=""):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def list_static_members(segment_name, limit=50, offset=0, q=""):
     """Paginated read of KOC List Member joined with lightweight KOC Creator / TikTok Shop fields."""
     _assert_internal_ops_user()
@@ -747,6 +760,7 @@ def list_static_members(segment_name, limit=50, offset=0, q=""):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def add_list_members(segment_name, raw_items, source="manual"):
     """Resolve bulk IDs/URLs/@handles via indexed handle_norm & PK, dedup, bulk_insert, return unmatched report."""
     user = _assert_ops_write_user()
@@ -851,6 +865,7 @@ def add_list_members(segment_name, raw_items, source="manual"):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def remove_list_members(segment_name, entity_ids):
     _assert_ops_write_user()
     seg = frappe.get_doc("KOC Segment", segment_name)
@@ -874,6 +889,7 @@ def remove_list_members(segment_name, entity_ids):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def manage_blacklist(action="add", scope="Shop", creator="", handle="", tiktok_shop="", reason="", blacklist_name=""):
     """Create or deactivate 2-tier KOC Blacklist entries with strict role & scope enforcement."""
     user = _assert_ops_write_user()
@@ -933,6 +949,7 @@ def _load_ai_context():
 
 
 @frappe.whitelist()
+@routed("audiences")
 def get_ai_status():
     """Return safe AI configuration & spending quota status (NEVER returns raw API tokens)."""
     user = _assert_internal_ops_user()
@@ -981,6 +998,7 @@ def get_ai_status():
 
 
 @frappe.whitelist()
+@routed("audiences")
 def test_ai_provider_connection():
     """Run zero-token provider auth probe (Manager-only; never exposes raw API token)."""
     user = _assert_internal_ops_user()
@@ -991,6 +1009,7 @@ def test_ai_provider_connection():
 
 
 @frappe.whitelist()
+@routed("audiences")
 def ai_define_segment(entity_type="KOC", prompt_text="", campaign_name="", shop_name=""):
     """Generate validated SegmentDefinitionV2 from natural language (Site Config + Guardrails + heuristic fallback, 0% PII)."""
     user = _assert_ops_write_user()
@@ -1019,6 +1038,7 @@ def ai_define_segment(entity_type="KOC", prompt_text="", campaign_name="", shop_
 
 
 @frappe.whitelist()
+@routed("audiences")
 def ai_analyze_audience(segment_name):
     """Compute non-PII SQL GROUP BY aggregates and return AI insight + up to 3 refinement rules."""
     user = _assert_ops_write_user()
@@ -1086,6 +1106,7 @@ def ai_analyze_audience(segment_name):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def smart_match_campaign(campaign_name, limit=50, save_as_list=0, list_name=""):
     """Run server-side 6-axis Campaign x Product x Brand scorer and optionally save into Static List."""
     user = _assert_internal_ops_user()
@@ -1140,6 +1161,7 @@ def ensure_indexes():
 
 
 @frappe.whitelist()
+@routed("audiences")
 def koc_plan_access():
     """Cheap probe for the Ops UI: can this user use the AI suggestion wizard (create KOC Segment drafts)?"""
     user = _assert_internal_ops_user()
@@ -1148,6 +1170,7 @@ def koc_plan_access():
 
 
 @frappe.whitelist(methods=["POST"])
+@routed("audiences")
 def koc_plan_start(campaign_name, goal_type="GMV", goal_value=0, note="", overrides_json=""):
     """Start the async AI KOC plan job for a campaign (one active job per user and campaign)."""
     user = _assert_ai_plan_user()
@@ -1164,6 +1187,7 @@ def koc_plan_start(campaign_name, goal_type="GMV", goal_value=0, note="", overri
 
 
 @frappe.whitelist()
+@routed("audiences")
 def koc_plan_status(plan_id):
     """Poll a plan: status/stage, plan JSON and the trimmed ranked candidates once done."""
     user = _assert_internal_ops_user()
@@ -1172,6 +1196,7 @@ def koc_plan_status(plan_id):
 
 
 @frappe.whitelist(methods=["POST"])
+@routed("audiences")
 def koc_plan_more(plan_id):
     """Ask the AI for additional segments to close the remaining gap (async job)."""
     user = _assert_ai_plan_user()
@@ -1190,6 +1215,7 @@ def _json_arg(text, expect, label):
 
 
 @frappe.whitelist(methods=["POST"])
+@routed("audiences")
 def koc_plan_recount(plan_id, segment_key, definition_json):
     """Validate a micro segment's edited conditions, recount and re-rank it, and re-allocate the plan."""
     user = _assert_ai_plan_user()
@@ -1198,6 +1224,7 @@ def koc_plan_recount(plan_id, segment_key, definition_json):
 
 
 @frappe.whitelist(methods=["POST"])
+@routed("audiences")
 def koc_plan_add_audience(plan_id, segment_name):
     """Add an existing ready Segment (its conditions) or List (its members) to the plan as a micro segment."""
     user = _assert_ai_plan_user()
@@ -1206,6 +1233,7 @@ def koc_plan_add_audience(plan_id, segment_name):
 
 
 @frappe.whitelist()
+@routed("audiences")
 def koc_plan_segment_detail(plan_id, segment_key):
     """Lazy aggregate stats of one micro segment (contactable %, sample fulfillment, TAP, independence)."""
     user = _assert_internal_ops_user()
@@ -1214,6 +1242,7 @@ def koc_plan_segment_detail(plan_id, segment_key):
 
 
 @frappe.whitelist(methods=["POST"])
+@routed("audiences")
 def koc_plan_save(plan_id, list_name, selections_json, add_to_campaign=0):
     """Snapshot the selected KOCs into the plan's static list (idempotent); optionally shortlist them in the campaign."""
     user = _assert_ai_plan_user()

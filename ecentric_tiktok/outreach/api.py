@@ -16,6 +16,7 @@ except ImportError:  # offline unit tests
     def _(s):
         return s
 
+from ecentric_tiktok.bridge import routed
 from ecentric_tiktok.outreach import plan as P
 from ecentric_tiktok.outreach.report import wave_report as build_report
 
@@ -31,7 +32,7 @@ JOB_FIELDS = ("channel", "dedup_key")
 
 
 def _whitelist(fn):
-    return frappe.whitelist(methods=["POST"])(fn) if frappe else fn
+    return frappe.whitelist(methods=["POST"])(routed("outreach")(fn)) if frappe else fn
 
 
 def _json(v, default):
@@ -552,6 +553,7 @@ def _auto_steps_on():
 
 
 @frappe.whitelist(methods=["GET", "POST"]) if frappe else (lambda f: f)
+@routed("outreach")
 def campaign_automation(campaign, automation=None):
     """Read (no automation) or save the campaign's auto follow-up switch; later waves inherit it."""
     _require_ops(campaign)
@@ -566,6 +568,7 @@ def campaign_automation(campaign, automation=None):
 
 
 @frappe.whitelist(methods=["GET", "POST"]) if frappe else (lambda f: f)
+@routed("outreach")
 def campaign_payload(campaign, payload=None):
     """Read (no payload) or save the campaign's message values {uu_dai, nhu_cau} that fill lifecycle templates."""
     _require_ops(campaign)

@@ -3,6 +3,8 @@ import json
 
 import frappe
 
+from ecentric_tiktok.bridge import routed
+
 from .compiler import SegmentDefinitionError, compile_segment_where
 from .normalize import (
     build_primary_contact_preview,
@@ -184,6 +186,7 @@ def koc_blacklist_after_change(doc, method=None):
         frappe.db.set_value("KOC Creator", creator_id, updates, update_modified=False)
 
 
+@routed("audiences")
 def snapshot_to_list_job(segment_name, target_list_name, user="Administrator"):
     """Materialize a Dynamic Segment's current members into tabKOC List Member using bulk_insert."""
     seg = frappe.get_doc("KOC Segment", segment_name)
@@ -251,6 +254,7 @@ def snapshot_to_list_job(segment_name, target_list_name, user="Administrator"):
     return {"list_name": target_list_name, "count": final_cnt, "processed": inserted}
 
 
+@routed("audiences")
 def refresh_segment_counts():
     """Hourly scheduler job to refresh cached_count & count_updated_at on active Dynamic Segments."""
     if not frappe.db.exists("DocType", "KOC Segment"):

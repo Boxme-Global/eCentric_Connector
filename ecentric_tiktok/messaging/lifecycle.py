@@ -17,6 +17,7 @@ try:
 except ImportError:  # offline unit tests
     frappe = None
 
+from ecentric_tiktok.bridge import routed
 from ecentric_tiktok.messaging.sla import compute_sla_reminders
 
 CFG_KEY = "koc_lifecycle_cfg"
@@ -417,6 +418,7 @@ def _address_items(members, autos, now):
     return address_events(agreed, autos, has_address, jobs, now)
 
 
+@routed("outreach")
 def emit_lifecycle_events(now=None):
     """Scheduler entry (*/5). Off until cfg.enabled and enabled_from are set; safe to rerun."""
     cfg = load_cfg()

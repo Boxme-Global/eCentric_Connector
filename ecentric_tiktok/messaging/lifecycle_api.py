@@ -11,6 +11,7 @@ except ImportError:  # offline unit tests
     def _(s):
         return s
 
+from ecentric_tiktok.bridge import routed
 from ecentric_tiktok.messaging import lifecycle as L
 
 ZNS_DOCTYPE = "KOC ZNS Template"
@@ -21,7 +22,7 @@ ZNS_STATUSES = ("pending", "approved", "rejected", "disabled")
 
 
 def _whitelist(fn):
-    return frappe.whitelist(methods=["POST"])(fn) if frappe else fn
+    return frappe.whitelist(methods=["POST"])(routed("outreach")(fn)) if frappe else fn
 
 
 def _require_ops():

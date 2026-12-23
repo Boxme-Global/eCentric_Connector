@@ -8,6 +8,8 @@ try:
 except ImportError:  # Offline unit-test mode
     frappe = None
 
+from ecentric_tiktok.bridge import routed
+
 SOURCE_PRIORITY = {
     "Order Attribution": 4,
     "Manual": 3,
@@ -179,6 +181,7 @@ def aggregate_creator_region_metrics(order_rows, province_catalog=None, source="
     return out
 
 
+@routed("audiences")
 def sync_creator_region_metrics():
     """Scheduled Frappe job aggregating Order Attribution rows into KOC Creator.region_metrics."""
     if not frappe:

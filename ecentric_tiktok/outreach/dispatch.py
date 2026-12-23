@@ -18,6 +18,7 @@ except ImportError:  # offline unit tests
     frappe = None
 
 from ecentric_tiktok.adapters import zns as zns_adapter
+from ecentric_tiktok.bridge import routed
 
 JOB = "KOC Message Job"
 WAVE = "KOC Broadcast Campaign"
@@ -195,6 +196,7 @@ def _context():
             "tiktok_client": lambda campaign: seller.client_for_campaign(campaign, allow_write=True)}
 
 
+@routed("outreach")
 def dispatch_waiting(limit=BATCH):
     """Scheduler entry: send due Waiting Channel jobs of Sending waves (inside each wave's send hours)."""
     now = _now()

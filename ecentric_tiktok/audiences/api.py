@@ -558,7 +558,7 @@ def save_audience(
         doc = frappe.new_doc("KOC Segment")
         doc.audience_mode = audience_mode
         doc.entity_type = entity_type
-        doc.segment_type = "Custom Filter" if audience_mode == "Segment" else "AI Curated List"
+        doc.segment_type = "Dynamic Filter" if audience_mode == "Segment" else "AI Curated List"
         doc.status = "Ready"
 
     doc.segment_name = segment_name or doc.segment_name
@@ -589,7 +589,7 @@ def clone_audience(name):
     copy_doc.segment_name = f"{src.segment_name} (Copy)"[:140]
     copy_doc.audience_mode = src.get("audience_mode") or "Segment"
     copy_doc.entity_type = src.get("entity_type") or "KOC"
-    copy_doc.segment_type = src.get("segment_type") or "Custom Filter"
+    copy_doc.segment_type = src.get("segment_type") or "Dynamic Filter"
     copy_doc.status = "Ready"
     copy_doc.is_system = 0
     copy_doc.starred = 0
@@ -677,7 +677,7 @@ def snapshot_segment_to_list(segment_name, new_list_name=""):
         "segment_name": (new_list_name or f"{src.segment_name} (Snapshot)")[:140],
         "audience_mode": "List",
         "entity_type": src.get("entity_type") or "KOC",
-        "segment_type": "Custom Filter",
+        "segment_type": "Dynamic Filter",
         "status": "Ready",
         "origin_segment": src.name,
         "target_organization": src.get("target_organization"),

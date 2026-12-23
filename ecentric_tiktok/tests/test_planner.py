@@ -973,7 +973,7 @@ class PlanOrchestrationTests(unittest.TestCase):
         from ecentric_tiktok.audiences import api
         src = inspect.getsource(api)
         for name in ("koc_plan_start", "koc_plan_more"):
-            self.assertIn('@frappe.whitelist(methods=["POST"])\ndef %s(' % name, src)
+            self.assertIn('@frappe.whitelist(methods=["POST"])\n@routed("audiences")\ndef %s(' % name, src)
 
 
 class CalibrationWiringTests(unittest.TestCase):

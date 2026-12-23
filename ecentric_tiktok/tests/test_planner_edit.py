@@ -485,8 +485,8 @@ class PlanEditTests(unittest.TestCase):
         with open(api.__file__) as fh:
             src = fh.read()
         for fn in ("koc_plan_recount", "koc_plan_add_audience", "koc_plan_save"):
-            self.assertIn('@frappe.whitelist(methods=["POST"])\ndef %s(' % fn, src)
-        self.assertIn("@frappe.whitelist()\ndef koc_plan_segment_detail(", src)
+            self.assertIn('@frappe.whitelist(methods=["POST"])\n@routed("audiences")\ndef %s(' % fn, src)
+        self.assertIn('@frappe.whitelist()\n@routed("audiences")\ndef koc_plan_segment_detail(', src)
         self.assertIn("add_to_campaign=0", src)
 
     def test_api_save_parses_selections_json(self):

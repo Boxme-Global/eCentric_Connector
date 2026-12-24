@@ -4,6 +4,7 @@ Pure helpers (build_search_body, normalize_card, normalize_detail, detail_to_cre
 dependency and are unit-tested with fixtures. The whitelisted api_* functions are the Ops entry points.
 All TikTok calls go through TikTokClient (read-only, shared-quota limiter); nothing here writes to TikTok.
 """
+import copy
 import json
 import os
 import time
@@ -319,9 +320,27 @@ def fetch_detail(client, open_id):
 
 # ---------------------------------------------------------------- Frappe layer
 
+def _shop_client():
+    """A connected shop's client (read-only), or None when no shop has a usable token."""
+    from ecentric_tiktok.affiliate import seller
+    try:
+        shop = seller.search_shop_id()
+        if not shop:
+            return None
+        client = copy.copy(seller.client_for_shop(shop))  # own copy: sending code keeps its retry settings
+    except (seller.ShopTokenMissing, seller.ShopTokenExpired):
+        frappe.throw(frappe._("The TikTok shop used for search has no valid token. Reconnect the shop."))
+    client._max_429, client._timeout = 0, 15
+    return client
+
+
 def _client():
+    """Connected shop token first (it is refreshed automatically); the site-config test token otherwise."""
     from ecentric_tiktok.tiktok.client import TikTokClient
     try:
+        client = _shop_client()
+        if client:
+            return client
         # Web requests fail fast on a 429: the client's default retries wait up to 2 minutes and hold a worker.
         return TikTokClient.from_env(max_429_retries=0, timeout=15)
     except KeyError:

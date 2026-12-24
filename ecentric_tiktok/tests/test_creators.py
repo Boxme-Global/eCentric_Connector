@@ -265,6 +265,32 @@ class UpsertTests(unittest.TestCase):
 
 
 class ClientConfigTests(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+
+        from ecentric_tiktok.affiliate import seller
+        self.seller = seller
+        patcher = mock.patch.object(seller, "search_shop_id", return_value="")
+        self.shop = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_connected_shop_wins_over_the_test_token(self):
+        from unittest import mock
+        shared = TikTokClient("k", "s", "shop-token", shop_cipher="C")
+        self.shop.return_value = "99"
+        with mock.patch.object(self.seller, "client_for_shop", return_value=shared) as get:
+            client = cr._client()
+        get.assert_called_once_with("99")
+        self.assertEqual((client._token, client._max_429, client._timeout), ("shop-token", 0, 15))
+        self.assertEqual(shared._max_429, 2)  # the cached client used for sending is untouched
+
+    def test_expired_shop_token_says_reconnect(self):
+        from unittest import mock
+        self.shop.return_value = "99"
+        with mock.patch.object(self.seller, "client_for_shop", side_effect=self.seller.ShopTokenExpired("x")):
+            with self.assertRaisesRegex(Exception, "Reconnect"):
+                cr._client()
+
     def test_missing_app_keys_gives_friendly_error(self):
         from unittest import mock
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -279,6 +305,47 @@ class ClientConfigTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             client = cr._client()
         self.assertEqual(client._max_429, 0)
+
+
+class SearchShopTests(unittest.TestCase):
+    @staticmethod
+    def row(ref, exp="2999-01-01 00:00:00", app="A", realm="TSP_SELLER"):
+        return {"name": "v" + ref, "ref_id": ref, "token_realm": realm, "tiktok_app": app, "cipher_value": "c",
+                "expires_at": exp}
+
+    def pick(self, rows, conf=None):
+        import datetime as dt
+        from unittest import mock
+
+        from ecentric_tiktok.affiliate import seller
+
+        def get_all(doctype, fields=None, **kw):  # like the database: only the asked columns come back
+            return [{k: r[k] for k in fields} for r in rows]
+
+        utils = types.SimpleNamespace(now_datetime=lambda: dt.datetime(2026, 12, 24))
+        with mock.patch.object(seller, "frappe", types.SimpleNamespace(conf=conf or {}, utils=utils, get_all=get_all)):
+            return seller.search_shop_id()
+
+    def test_first_connected_shop_with_a_live_token(self):
+        rows = [self.row("1", exp="2000-01-01 00:00:00"), self.row("2", app=None), self.row("3"), self.row("4")]
+        self.assertEqual(self.pick(rows), "3")
+
+    def test_test_shop_is_never_picked(self):
+        self.assertEqual(self.pick([self.row("7")], {"tiktok_sandbox_shop_id": "7"}), "")
+
+    def test_site_config_overrides_and_none_is_empty(self):
+        self.assertEqual(self.pick([self.row("2")], {"tiktok_search_shop_id": "9"}), "9")
+        self.assertEqual(self.pick([]), "")
+
+    def test_shop_clients_do_not_need_the_test_token(self):
+        from unittest import mock
+
+        from ecentric_tiktok.affiliate import seller
+        seller._base.clear()
+        self.addCleanup(seller._base.clear)
+        env = {"TIKTOK_APP_KEY": "k", "TIKTOK_APP_SECRET": "s"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(seller.app_client().app_key, "k")
 
 
 class BusyGateTests(unittest.TestCase):

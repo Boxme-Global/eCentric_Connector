@@ -67,6 +67,11 @@ class ClientWaveTests(unittest.TestCase):
         got = {r["creator_key"]: r["channel_planned"] for r in self.preview()["recipients"]}
         self.assertEqual(got, {"C1": ["tiktok_im"], "C2": ["zalo_personal"]})
 
+    def test_site_without_the_schema_sends_as_before(self):
+        self.f.fields = {k: v for k, v in self.f.fields.items() if k != "KOC Campaign"}
+        self.assertEqual(self.preview()["groups"]["cannot"], [])
+        self.assertEqual(guard.brand_switches(), {})
+
     def test_switch_of_another_brand_does_not_count(self):
         self.f.tables["KOC Channel Brand"] = [switch("ZALO_PERSONAL", "ORG-B")]
         self.assertEqual([r["creator_key"] for r in self.preview()["groups"]["cannot"]], ["C2"])

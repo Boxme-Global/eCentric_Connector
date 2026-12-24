@@ -30,8 +30,15 @@ def allowed_channels(run_for, organization, switches):
     return out
 
 
+def rule_ready():
+    """False until the site has the rule's schema (KOC Campaign.run_for). Until then campaigns send as before."""
+    return frappe.get_meta("KOC Campaign").has_field("run_for")
+
+
 def brand_switches():
     out = {}
+    if not rule_ready():
+        return out
     for row in frappe.get_all("KOC Channel Brand",
                               filters={"parenttype": "KOC Channel Config", "parent": ["in", list(CONFIG_CODE.values())]},
                               fields=["parent", "organization"], limit_page_length=0):
@@ -41,7 +48,7 @@ def brand_switches():
 
 def campaign_channels(campaign, switches=None):
     """allowed_channels for a stored campaign. No campaign = eCentric's own message to a KOC."""
-    if not campaign:
+    if not campaign or not rule_ready():
         return set(EVERY_CHANNEL)
     row = frappe.db.get_value("KOC Campaign", campaign, ["run_for", "organization"], as_dict=True) or {}
     return allowed_channels(row.get("run_for"), row.get("organization"),

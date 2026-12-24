@@ -121,6 +121,7 @@ SCHEMA = {"KOC Broadcast Campaign": ("send_mode", "channels_json", "request_id",
                               "source", "sender", "rendered_text", "friend_request_text", "step",
                               "campaign_member", "requested_by", "not_before"),
           "KOC Campaign Member": ("last_message_status",),
+          "KOC Campaign": ("run_for",),
           "KOC Creator": ("tiktok_open_id",)}
 TPL = ["Chào {ten_koc} A", "Chào {ten_koc} B", "Chào {ten_koc} C"]
 TT = ["TT {ten_koc}", "TT2 {ten_koc}", "TT3 {ten_koc}"]

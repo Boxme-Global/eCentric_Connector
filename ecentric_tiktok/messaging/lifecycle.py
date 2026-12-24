@@ -373,9 +373,12 @@ def load_campaign(name, cache=None):
     """Campaign facts for the placeholders, read once per run."""
     cache = {} if cache is None else cache
     if name not in cache:
-        c = frappe.db.get_value("KOC Campaign", name, ["campaign_name", "organization", "start_date", "end_date",
-                                                       "max_tap_commission_pct", "notification_policy_json", "run_for"],
-                                as_dict=True) or {}
+        fields = ["campaign_name", "organization", "start_date", "end_date", "max_tap_commission_pct",
+                  "notification_policy_json"]
+        ready = sender_guard.rule_ready()
+        c = frappe.db.get_value("KOC Campaign", name, fields + (["run_for"] if ready else []), as_dict=True) or {}
+        if not ready:  # no sender rule on this site yet: every channel, as before
+            c["run_for"] = sender_guard.ECENTRIC
         org = c.get("organization")
         brand = (frappe.db.get_value("CRM Organization", org, "organization_name") or org) if org else ""
         products = frappe.get_all("KOC Campaign Product", filters={"campaign": name}, pluck="product_name",

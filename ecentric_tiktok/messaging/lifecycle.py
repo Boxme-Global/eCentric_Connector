@@ -224,16 +224,22 @@ def campaign_values(campaign):
                 ngay_ket_thuc=_ddmm(c.get("end_date")))
 
 
+def site_now():
+    """Site time: `modified`, deadlines and the times shown to a KOC are in site time, the server clock is UTC."""
+    return frappe.utils.now_datetime().replace(microsecond=0)
+
+
 def build_values(member, campaign, creator, event, base_url, deadline=None, product="", now=None):
     name = creator.get("name") or creator.get("handle") or ""
+    now = now or site_now()
     out = campaign_values(campaign)
     out.update({"ho_ten": name, "nick_tiktok": ("@" + creator["handle"]) if creator.get("handle") else "",
                 "ma_van_don": member.get("sample_tracking_no") or "",
                 "han_dang": deadline.strftime("%d/%m/%Y") if deadline else "",
                 "link_tien_do": f"{base_url.rstrip('/')}/koc/" if base_url else "", "ma_dang_ky": member.get("name") or "",
                 "ket_qua": RESULT.get(event, "Đang xét duyệt"), "viec_tiep_theo": NEXT_STEP.get(event, ""),
-                "trang_thai": STATUS.get(event, ""), "cap_nhat_luc": _stamp(now or dt.datetime.now()),
-                "thoi_gian_dang_ky": _stamp(member.get("creation")) or _stamp(now or dt.datetime.now())})
+                "trang_thai": STATUS.get(event, ""), "cap_nhat_luc": _stamp(now),
+                "thoi_gian_dang_ky": _stamp(member.get("creation")) or _stamp(now)})
     due = deadline.strftime("%d/%m/%Y") if deadline else ""
     out["chi_tiet"] = DETAIL.get(event) or (f"Mã vận đơn {member.get('sample_tracking_no')}" if event == "SHIPPED" and member.get("sample_tracking_no")
                                              else "Mẫu đang trên đường giao" if event == "SHIPPED"
@@ -428,7 +434,7 @@ def emit_lifecycle_events(now=None):
     cfg = load_cfg()
     if not (cfg.get("enabled") and cfg.get("enabled_from")):
         return {"skipped": "off"}
-    now = now or dt.datetime.now().replace(microsecond=0)
+    now = now or site_now()
     cursor = frappe.db.get_default(CURSOR_KEY) or cfg["enabled_from"]
     smap = cfg.get("stage_map") or DEFAULT_STAGE_MAP
     fields = ["name", "campaign", "creator", "stage", "sample_tracking_no", "shipping_rev", "sample_sent_on",
@@ -462,7 +468,7 @@ def emit_lifecycle_events(now=None):
         error = "NO_CHANNEL"
         if not channel and decide_channel(step, rec, enabled, templates)[0]:  # only the sender rule stopped it
             error, info = sender_guard.NOT_ALLOWED, sender_guard.NOT_ALLOWED_TEXT
-        values = build_values(m, camp, {"name": full.get("name"), "handle": full.get("handle")}, ev, base, deadline)
+        values = build_values(m, camp, {"name": full.get("name"), "handle": full.get("handle")}, ev, base, deadline, now=now)
         seed = f"{m['creator']}:{ev}"
         if channel:
             row = make_job(ev, m, m["creator"], channel, info if channel == JOB_ZALO else None, step, values, seed, extra)

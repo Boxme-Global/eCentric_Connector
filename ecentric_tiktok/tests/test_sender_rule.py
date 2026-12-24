@@ -83,7 +83,7 @@ class JourneyFrappe(FakeFrappe):
         self.defaults = {}
         self.db.get_default = self.defaults.get
         self.db.set_default = self.defaults.__setitem__
-        self.utils = types.SimpleNamespace(get_url=lambda: "https://x", get_datetime=dt.datetime.fromisoformat)
+        self.utils = types.SimpleNamespace(now_datetime=lambda: dt.datetime(2026, 12, 20, 11, 0), get_url=lambda: "https://x", get_datetime=dt.datetime.fromisoformat)
         self._dict = Row
 
     def get_all(self, doctype, filters=None, fields=None, limit_page_length=0, order_by=None, pluck=None):

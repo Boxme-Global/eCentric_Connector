@@ -1,4 +1,8 @@
+import json
+import sys
+import types
 import unittest
+from unittest import mock
 
 from ecentric_tiktok.adapters import zalo_token as Z
 
@@ -44,6 +48,47 @@ class ExchangeTests(unittest.TestCase):
     def test_fingerprint_changes_with_seed(self):
         self.assertNotEqual(Z.fingerprint("a"), Z.fingerprint("b"))
         self.assertEqual(Z.fingerprint("a"), Z.fingerprint("a"))
+
+
+class UnreadableStoredTokenTests(unittest.TestCase):
+    """After the site's encryption_key is changed, reading the stored pair raises. The seed must take over."""
+
+    def setUp(self):
+        class ValidationError(Exception):
+            pass
+
+        def unreadable(*a, **k):
+            raise ValidationError("Encryption key is invalid! Please check site_config.json")
+        self.saved = {}
+        self.defaults = {Z.STATE_KEY: json.dumps({"seed": Z.fingerprint("seed"), "expires_at": 9999999999})}
+        self.frappe = types.ModuleType("frappe")
+        self.frappe.conf = dict(CONF, zalo_oa_access_token="from-config")
+        self.frappe.ValidationError = ValidationError
+        self.frappe.clear_last_message = mock.Mock()
+        self.frappe.log_error = mock.Mock()
+        self.frappe.db = types.SimpleNamespace(get_default=self.defaults.get, commit=lambda: None,
+                                               set_default=self.defaults.__setitem__)
+        password = types.ModuleType("frappe.utils.password")
+        password.get_decrypted_password = unreadable
+        password.set_encrypted_password = lambda dt, dn, value, field: self.saved.__setitem__(field, value)
+        patcher = mock.patch.dict(sys.modules, {"frappe": self.frappe, "frappe.utils": types.ModuleType("frappe.utils"),
+                                                "frappe.utils.password": password})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_refresh_uses_the_new_seed_and_stores_the_new_pair(self):
+        self.frappe.conf["zalo_oa_refresh_token"] = "new-seed"
+        sent = {}
+
+        def post(url, data=None, headers=None, timeout=None):
+            sent.update(data)
+            return Resp({"access_token": "A2", "refresh_token": "R2", "expires_in": "90000"})
+        self.assertEqual(Z.refresh_oa_token(post)["ok"], 1)
+        self.assertEqual(sent["refresh_token"], "new-seed")
+        self.assertEqual(self.saved, {Z.F_ACCESS: "A2", Z.F_REFRESH: "R2"})
+
+    def test_current_token_falls_back_to_site_config(self):
+        self.assertEqual(Z.current_access_token(self.frappe), "from-config")
 
 
 if __name__ == "__main__":

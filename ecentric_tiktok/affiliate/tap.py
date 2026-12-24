@@ -1,7 +1,7 @@
 """WS6: TikTok Affiliate Partner (TAP) reads — category assets, campaigns, campaign products, TAP orders.
 
 Read-only. Partner APIs need a partner token (a TAP account authorized the app) and `category_asset_cipher`;
-they never take `shop_cipher`. The TAP token is held by the store-operations system that owns the app redirect:
+they never take `shop_cipher`. The TAP token is received by tiktok/seller_oauth.py (start_partner_connect):
 this module never exchanges or refreshes tokens. Pure functions: take a client, return plain dicts (no Frappe).
 """
 from ecentric_tiktok.tiktok.client import TikTokApiError, TikTokClient

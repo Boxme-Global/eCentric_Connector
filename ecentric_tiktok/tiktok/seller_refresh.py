@@ -1,6 +1,6 @@
-"""Daily refresh of the seller tokens that eCentric itself received (per-brand connect, /tiktok-callback).
+"""Daily refresh of the tokens that eCentric itself received (per-brand connect and TAP connect, /tiktok-callback).
 
-Only rows of realm TSP_SELLER with a numeric shop id are touched. The shop whose token is a copy of the store-operations
+Only rows of realm TSP_SELLER with a numeric shop id, and the one TAP row saved by the callback, are touched. The shop whose token is a copy of the store-operations
 system's (site config tiktok_sandbox_shop_id) and any MOCK row are never refreshed: refreshing a token that another
 system also holds could invalidate it. TikTok rotates the refresh token on every refresh, so the new pair is saved and
 committed right after the call. Kill switch: site config tiktok_seller_refresh_off.
@@ -27,8 +27,10 @@ def refresh_url(app_key, app_secret, refresh_token):
 
 
 def is_ours(row, sandbox_shop_id=""):
-    """A row eCentric may refresh: a real seller shop that is not the shared sandbox copy."""
+    """A row eCentric may refresh: its own TAP row, or a real seller shop that is not the shared sandbox copy."""
     ref = str(row.get("ref_id") or "")
+    if row.get("token_realm") == S.PARTNER_REALM:
+        return ref == S.PARTNER_REF and bool(row.get("tiktok_app"))
     return (row.get("token_realm") == S.REALM and ref.isdigit() and ref != str(sandbox_shop_id or "")
             and bool(row.get("tiktok_app")))
 
@@ -64,13 +66,13 @@ def refresh_one(name, app_key, app_secret, http_get=None):
 
 
 def refresh_seller_tokens():
-    """Cron: refresh eCentric-received seller tokens that expire within two days."""
+    """Cron: refresh eCentric-received seller and TAP tokens that expire within two days."""
     if not frappe or S._conf("tiktok_seller_refresh_off"):
         return []
     key, secret = S._keys()
     now = frappe.utils.now_datetime()
     sandbox = S._conf("tiktok_sandbox_shop_id", "")
-    rows = frappe.get_all(S.VAULT, filters={"token_realm": S.REALM},
+    rows = frappe.get_all(S.VAULT, filters={"token_realm": ["in", [S.REALM, S.PARTNER_REALM]]},
                           fields=["name", "ref_id", "token_realm", "tiktok_app", "expires_at"], limit_page_length=0)
     done = []
     for r in rows:
@@ -79,5 +81,5 @@ def refresh_seller_tokens():
         try:
             done.append(refresh_one(r["name"], key, secret))
         except Exception as exc:  # noqa: BLE001 - one shop failing must not stop the others
-            frappe.log_error(title=f"TikTok seller token refresh failed: shop {r['ref_id']}", message=str(exc)[:500])
+            frappe.log_error(title=f"TikTok {r['token_realm']} token refresh failed: {r['ref_id']}", message=str(exc)[:500])
     return done

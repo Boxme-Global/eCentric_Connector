@@ -184,5 +184,82 @@ class CallbackTests(unittest.TestCase):
         self.assertEqual(f.errors, [])
 
 
+class PartnerTests(unittest.TestCase):
+    """TAP account on the same callback."""
+
+    setUp, tearDown = CallbackTests.setUp, CallbackTests.tearDown
+    TOKEN = {"access_token": "AT", "refresh_token": "RT", "user_type": 3}
+
+    def _callback(self, state, data):
+        f = FakeFrappe({"code": "C", "state": "ec1.p"}, "code=C&state=ec1.p")
+        f._cache.set_value(S.CACHE_KEY + "p", json.dumps(state))
+        S._http_get = lambda url: {"code": 0, "data": data}
+        saved = []
+        orig = S.save_seller_token, S.save_partner_token
+        S.save_seller_token = lambda *a: saved.append("seller") or ["1"]
+        S.save_partner_token = lambda *a: saved.append("partner") or ["VN"]
+        try:
+            return run(f)[0], saved, f.errors
+        finally:
+            S.save_seller_token, S.save_partner_token = orig
+
+    def test_partner_state_saves_partner_token(self):
+        loc, saved, errors = self._callback({"kind": "partner", "back": "ops"}, self.TOKEN)
+        self.assertEqual((saved, errors), (["partner"], []))
+        self.assertTrue(loc.startswith("/ops/koc-settings?tab=channels&tiktok=connected"))
+
+    def test_partner_account_on_a_shop_link_is_refused(self):
+        loc, saved, errors = self._callback({"org": "ORG-1", "back": "brand"}, self.TOKEN)
+        self.assertEqual((saved, errors), ([], ["TikTok seller connect failed"]))
+        self.assertIn("tiktok=failed", loc)
+
+    def test_shop_token_is_never_stored_as_tap(self):
+        for user_type in (0, None):
+            with self.assertRaises(ValueError):
+                S.save_partner_token({"access_token": "AT", "user_type": user_type}, "k", "s")
+
+    def test_save_partner_token_reads_cipher_and_upserts_one_row(self):
+        docs = []
+
+        class Doc(dict):
+            def save(self, ignore_permissions=False):
+                docs.append(dict(self))
+        f = FakeFrappe({}, "")
+        f.db.get_value = lambda *a, **k: None
+        f.new_doc = lambda dt: Doc()
+        S.frappe = f
+        orig = S._app_name, S._fmt
+        S._app_name, S._fmt = lambda k: "APP", str
+        body = {"code": 0, "data": {"category_assets": [
+            {"cipher": "TH1", "target_market": "TH"}, {"cipher": "VN1", "target_market": "VN"}]}}
+        try:
+            out = S.save_partner_token({"access_token": "AT", "refresh_token": "RT", "scopes": "x", "user_type": 3,
+                                        "access_expires_at": 5}, "k", "s",
+                                       transport=lambda *a, **k: (200, {}, json.dumps(body).encode()))
+        finally:
+            S._app_name, S._fmt = orig
+        self.assertEqual(out, ["VN"])
+        self.assertEqual((docs[0]["token_realm"], docs[0]["ref_id"], docs[0]["cipher_value"]), ("TAP", "VN", "VN1"))
+
+    def test_only_managers_open_the_link(self):
+        f = FakeFrappe({}, "")
+        f.session = types.SimpleNamespace(user="u@x")
+        f.PermissionError = PermissionError
+
+        def throw(msg, exc):
+            raise exc(msg)
+        f.throw = throw
+        S.frappe = f
+        f.get_roles = lambda u: ["KOC User", "Brand Portal User"]
+        for call in (S.start_partner_connect, S.partner_status):
+            with self.assertRaises(PermissionError):
+                call()
+        f.get_roles = lambda u: ["KOC Manager"]
+        url = S.start_partner_connect()["url"]
+        self.assertTrue(url.startswith("https://partner.tiktokshop.com/open/authorize?service_id="))
+        nonce = url.split("state=ec1.")[1]
+        self.assertEqual(json.loads(f._cache.get_value(S.CACHE_KEY + nonce))["kind"], "partner")
+
+
 if __name__ == "__main__":
     unittest.main()

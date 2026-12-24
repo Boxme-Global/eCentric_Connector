@@ -100,6 +100,8 @@ dedupe window cannot double-write. Not yet verified with a real forwarded event.
 
 - Never reset or refresh the app secret or any token, never deauthorize a shop, never change Redirect
   or webhook URLs. Omisell owns those.
+- Exception: tokens eCentric received itself through `/tiktok-callback` (brand shops and the TAP account) are
+  refreshed by `tiktok/seller_refresh.py`, daily.
 - `token_vault.refresh_expiring_tokens` only lists vaults; do not make it refresh tokens of shops
   managed by Omisell.
 - Never log tokens, secrets or the signature input. Tokens are stored only in Password fields or site config.

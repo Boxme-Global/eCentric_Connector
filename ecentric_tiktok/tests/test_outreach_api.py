@@ -9,7 +9,7 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from ecentric_tiktok.affiliate import seller  # noqa: E402
-from ecentric_tiktok.outreach import api  # noqa: E402
+from ecentric_tiktok.outreach import api, guard  # noqa: E402
 
 
 class Row(dict):
@@ -103,7 +103,7 @@ class FakeFrappe:
             return Existing()
 
         class Doc:
-            def insert(self_inner):
+            def insert(self_inner, ignore_permissions=False):
                 d.setdefault("name", f"{d['doctype'][:3].upper()}-{len(fake.inserted) + 1}")
                 fake.tables.setdefault(d["doctype"], []).append(d)
                 fake.inserted.append(d)
@@ -121,6 +121,7 @@ SCHEMA = {"KOC Broadcast Campaign": ("send_mode", "channels_json", "request_id",
                               "source", "sender", "rendered_text", "friend_request_text", "step",
                               "campaign_member", "requested_by", "not_before"),
           "KOC Campaign Member": ("last_message_status",),
+          "KOC Campaign": ("run_for",),
           "KOC Creator": ("tiktok_open_id",)}
 TPL = ["Chào {ten_koc} A", "Chào {ten_koc} B", "Chào {ten_koc} C"]
 TT = ["TT {ten_koc}", "TT2 {ten_koc}", "TT3 {ten_koc}"]
@@ -138,7 +139,7 @@ def tables():
         "KOC Creator Contact": [{"parent": "C2", "parenttype": "KOC Creator", "channel": "Phone", "value": "0909123456"},
                                 {"parent": "C2", "parenttype": "KOC Creator", "channel": "Zalo", "value": "binh.zalo"}],
         "KOC Campaign": [{"name": "KCP-1", "campaign_name": "Tết 2027", "notification_policy_json": '{"step_channels": {}}',
-                          "organization": "ORG-A", "tiktok_shop": "SHOP-A"}],
+                          "organization": "ORG-A", "tiktok_shop": "SHOP-A", "run_for": "eCentric"}],
         "CRM Organization": [{"name": "ORG-A", "organization_name": "Brand A"}, {"name": "ORG-B", "organization_name": "Brand B"}],
         "TikTok Shop": [{"name": "SHOP-A", "tiktok_shop_id": "111", "shop_name": "Shop A", "organization": "ORG-A"}],
         "TikTok Token Vault": [{"token_realm": "TSP_SELLER", "ref_id": "111", "cipher_value": "c", "expires_at": "2026-12-30 00:00:00"}],
@@ -160,7 +161,7 @@ def tables():
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.f = FakeFrappe(tables(), SCHEMA)
-        api.frappe = seller.frappe = self.f
+        api.frappe = guard.frappe = seller.frappe = self.f
 
     def preview(self, **kw):
         return api.wave_preview("KCP-1", {"creators": ["C1", "C2"]}, "ordered", CHANNELS, **kw)
@@ -246,7 +247,7 @@ class WaveFlowTests(unittest.TestCase):
 
     def setUp(self):
         self.f = FakeFrappe(tables(), SCHEMA)
-        api.frappe = seller.frappe = self.f
+        api.frappe = guard.frappe = seller.frappe = self.f
 
     def start(self, source, **kw):
         p = api.wave_preview("KCP-1", source, "ordered", self.ZCH)
@@ -405,7 +406,7 @@ class InviteSellerTests(unittest.TestCase):
                                      {"campaign": "KCP-1", "tiktok_product_id": "P2"},
                                      {"campaign": "OTHER", "tiktok_product_id": "P9"}]
         self.f = FakeFrappe(t, SCHEMA)
-        api.frappe = seller.frappe = self.f
+        api.frappe = guard.frappe = seller.frappe = self.f
         self.seller = seller
 
     def test_empty_product_list_takes_campaign_products(self):
@@ -456,7 +457,7 @@ class ContentTests(unittest.TestCase):
 
     def setUp(self):
         self.f = FakeFrappe(tables(), SCHEMA)
-        api.frappe = seller.frappe = self.f
+        api.frappe = guard.frappe = seller.frappe = self.f
 
     def test_private_fields_masked_in_preview_real_in_job(self):
         p = api.wave_preview("KCP-1", {"creators": ["C2"]}, "ordered", self.ZCH, values={"gia": "199k"})

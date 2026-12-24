@@ -19,6 +19,7 @@ except ImportError:  # offline unit tests
 
 from ecentric_tiktok.adapters import zns as zns_adapter
 from ecentric_tiktok.bridge import routed
+from ecentric_tiktok.outreach import guard as sender_guard
 
 JOB = "KOC Message Job"
 WAVE = "KOC Broadcast Campaign"
@@ -65,6 +66,9 @@ def send_one(job, creator, ctx):
     channel = job.get("channel")
     text = (job.get("rendered_text") or "").strip()
     flags = ctx.get("flags") or {}
+    rule = ctx.get("sender_allowed")
+    if rule and not rule(job):
+        return {"status": "Blocked", "error_code": sender_guard.NOT_ALLOWED, "error_message": sender_guard.NOT_ALLOWED_TEXT}
     if channel == "TikTok":
         if not (creator.get("tiktok_im_uid") or creator.get("tiktok_open_id")):
             return {"status": "Failed Permanent", "error_code": "NO_TIKTOK_ID"}
@@ -127,6 +131,8 @@ def outcome(job, res, now):
                     error_code=None)
     if status == "Mock":
         return dict(base, status="Skipped", error_code="MOCK_MODE", error_message="Mock mode: nothing was sent")
+    if status == "Blocked":
+        return dict(base, status="Skipped", error_code=res.get("error_code"))
     if status == "Waiting":
         return dict(base, status="Waiting Channel", error_code=res.get("error_code"),
                     not_before=_fmt(now + dt.timedelta(minutes=NOT_CONFIGURED_WAIT_MINUTES)))
@@ -178,6 +184,14 @@ def _context():
     allow = frappe.conf.get("tiktok_send_allowlist") or []
     allow = [a.strip() for a in allow.split(",") if a.strip()] if isinstance(allow, str) else list(allow)
     audits = {}
+    switches = sender_guard.brand_switches()
+    channels = {}
+
+    def sender_allowed(job):
+        camp = job.get("campaign") or ""
+        if camp not in channels:
+            channels[camp] = sender_guard.campaign_channels(camp, switches)
+        return sender_guard.JOB_CODE.get(job.get("channel")) in channels[camp]
 
     def guard(job):
         wave = frappe.db.get_value(WAVE, job.get("broadcast"), ["campaign"], as_dict=True) if job.get("broadcast") else None
@@ -191,6 +205,7 @@ def _context():
             problems = list(audits[camp])
         return problems
     return {"mock": bool(single("mock_mode")), "conf": conf, "templates": templates, "tiktok_guard": guard,
+            "sender_allowed": sender_allowed,
             "flags": {"enable_tiktok_im": single("enable_tiktok_im"), "enable_zalo_api": single("enable_zalo_api")},
             "tiktok_send": send_tiktok_affiliate_message,
             "tiktok_client": lambda campaign: seller.client_for_campaign(campaign, allow_write=True)}

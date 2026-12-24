@@ -276,7 +276,8 @@ sequenceDiagram
     S->>SY: poll() mỗi 30' / poll_deep() 03:30
     SY->>DB: mock_mode = 1 hoặc thiếu field? → dừng
     SY->>R: Lấy khoá (tránh chạy chồng)
-    SY->>DB: Đọc con trỏ thời gian lần trước
+    Note over SY,TT: Từ 0.3.39: lặp các bước dưới cho từng shop đã kết nối, token lấy từ TikTok Token Vault
+    SY->>DB: Đọc con trỏ thời gian lần trước của shop
     SY->>TC: orders/search (cửa sổ = con trỏ - 2h → bây giờ)
     TC->>TT: Request đã ký, phân trang
     TT-->>SY: Đơn affiliate

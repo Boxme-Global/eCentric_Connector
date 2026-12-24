@@ -55,16 +55,46 @@ def _app_keys(app):
 
 
 _cache = {}
+_base = {}
+
+
+def app_client(allow_write=False):
+    """App keys and limiters shared by the shop clients. Needs no shop token, so removing or expiring the
+    site-config test token does not stop connected shops."""
+    from ecentric_tiktok.tiktok.client import TikTokClient
+    key = bool(allow_write)
+    if key not in _base:
+        _base[key] = TikTokClient.from_env(token_env=None, shop_cipher_env=None, allow_write=key)
+    return _base[key]
+
+
+def search_shop_id():
+    """Shop whose token read-only marketplace search uses: site config tiktok_search_shop_id, else the shop
+    connected through eCentric first (stable when more shops connect). "" when none has a usable token."""
+    from ecentric_tiktok.tiktok.seller_refresh import is_ours
+    chosen = str(_conf("tiktok_search_shop_id") or "").strip()
+    if chosen:
+        return chosen
+    test_shop = str(_conf("tiktok_sandbox_shop_id") or "").strip()
+    rows = frappe.get_all(VAULT, filters={"token_realm": REALM}, order_by="creation asc",
+                          fields=["name", "ref_id", "token_realm", "tiktok_app", "cipher_value", "expires_at"],
+                          limit_page_length=0)
+    now = frappe.utils.now_datetime().strftime("%Y-%m-%d %H:%M:%S")
+    for r in rows:
+        exp = r.get("expires_at")
+        if r.get("cipher_value") and is_ours(r, test_shop) and not (exp and str(exp)[:19] <= now):
+            return str(r["ref_id"])
+    return ""
 
 
 def client_for_shop(shop_id, allow_write=False):
-    from ecentric_tiktok.affiliate.im import get_client
     from ecentric_tiktok.tiktok.client import TikTokClient
     shop_id = str(shop_id or "").strip()
     if not shop_id:
         raise ShopNotSet("the campaign has no TikTok shop")
     test_shop = str(_conf("tiktok_sandbox_shop_id") or "").strip()
     if shop_id == test_shop:
+        from ecentric_tiktok.affiliate.im import get_client
         return get_client(allow_write=allow_write)
     rows = frappe.get_all(VAULT, filters={"token_realm": REALM, "ref_id": shop_id},
                           fields=["name", "tiktok_app", "ref_id", "cipher_value", "expires_at"], limit_page_length=0)
@@ -75,7 +105,7 @@ def client_for_shop(shop_id, allow_write=False):
     if not token:
         raise ShopTokenMissing(f"shop {shop_id} has no seller token in {VAULT}")
     key, secret = _app_keys(vault.get("tiktok_app"))
-    base = get_client(allow_write=allow_write)  # site-config app keys + shared limiters
+    base = app_client(allow_write)
     ck = (shop_id, bool(allow_write), hash(token))
     if ck not in _cache:
         _cache[ck] = TikTokClient(key or base.app_key, secret or base._secret, token,

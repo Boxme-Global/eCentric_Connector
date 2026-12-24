@@ -170,7 +170,7 @@ class TikTokClient:
             kw["heavy_limiter"] = RateLimiter(
                 min_interval=_interval(get("TIKTOK_HEAVY_INTERVAL", required=False), DEFAULT_HEAVY_INTERVAL))
         kw.setdefault("on_rate_limit", count_429)
-        return cls(get("TIKTOK_APP_KEY"), get("TIKTOK_APP_SECRET"), get(token_env),
+        return cls(get("TIKTOK_APP_KEY"), get("TIKTOK_APP_SECRET"), get(token_env) if token_env else "",
                    shop_cipher=get(shop_cipher_env, required=False) if shop_cipher_env else None, **kw)
 
     def __repr__(self):

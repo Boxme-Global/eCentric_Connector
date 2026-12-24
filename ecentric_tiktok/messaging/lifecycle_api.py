@@ -54,7 +54,7 @@ def lifecycle_save(cfg):
     old = L.load_cfg()
     if clean["enabled"] and not clean["enabled_from"]:
         # Only registrations that change after this moment are messaged; older ones are never touched.
-        clean["enabled_from"] = old.get("enabled_from") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        clean["enabled_from"] = old.get("enabled_from") or frappe.utils.now_datetime().strftime("%Y-%m-%d %H:%M:%S")
     frappe.db.set_default(L.CFG_KEY, json.dumps(clean, ensure_ascii=False))
     frappe.db.commit()
     return {"saved": 1, "enabled_from": clean["enabled_from"]}
@@ -373,7 +373,7 @@ def lifecycle_test(event, creator, campaign=None):
         "name": full.get("name"), "handle": full.get("handle")}, event, frappe.utils.get_url())
     member = {"name": "TEST", "campaign": None}
     row = L.make_job(event, member, creator, channel, info if channel == L.JOB_ZALO else None, step, values,
-                     f"{creator}:{event}", extra=dt.datetime.now().strftime("%Y%m%d%H%M%S"))
+                     f"{creator}:{event}", extra=frappe.utils.now_datetime().strftime("%Y%m%d%H%M%S"))
     row["dedup_key"] = row["dedup_key"].replace(":TEST:", f":TEST-{creator}:")
     row["campaign_member"] = None
     frappe.get_doc(row).insert(ignore_permissions=True)

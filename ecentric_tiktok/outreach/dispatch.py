@@ -33,7 +33,8 @@ BATCH = 50
 
 
 def _now():
-    return dt.datetime.now().replace(microsecond=0)
+    """Site time: the server clock is UTC, but send hours, not_before and sent_at are all in site time."""
+    return frappe.utils.now_datetime().replace(microsecond=0)
 
 
 def _fmt(d):

@@ -155,7 +155,7 @@ def _schedule(schedule):
             when = dt.datetime.strptime(start_at[:16], "%Y-%m-%d %H:%M")
         except ValueError:
             frappe.throw(_("Start time must look like 2026-12-20 09:00"))
-        if when < dt.datetime.now() - dt.timedelta(minutes=5):
+        if when < frappe.utils.now_datetime() - dt.timedelta(minutes=5):
             frappe.throw(_("Start time is in the past"))
         out["start_at"] = when.strftime("%Y-%m-%d %H:%M:%S")
     for k in SCHEDULE_TEXT:
@@ -320,7 +320,7 @@ def load_recipients(campaign, creator_keys, wave=None, rules=None):
                for r in frappe.get_list("KOC Sender Account", fields=["name", "health", "is_active", "label"],
                                         limit_page_length=0)}
     rules = rules or _rules(None)
-    since = (dt.datetime.now() - dt.timedelta(days=rules["recent_days"])).strftime("%Y-%m-%d %H:%M:%S")
+    since = (frappe.utils.now_datetime() - dt.timedelta(days=rules["recent_days"])).strftime("%Y-%m-%d %H:%M:%S")
     other, recent = set(), set()
     for j in frappe.get_list(JOB, filters={"creator": ["in", creator_keys]},
                              fields=["creator", "broadcast", "status", "sent_at"], limit_page_length=0):
@@ -493,7 +493,7 @@ def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="orde
         "doctype": WAVE, "title": title or _("Outreach wave"), "campaign": campaign,
         "channel": "Multi-Channel Policy", "send_mode": send_mode,
         # Sending + started_at: the Deplao lease only takes Zalo jobs of waves in Sending (decision #21).
-        "status": "Sending", "started_at": start_at or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "status": "Sending", "started_at": start_at or frappe.utils.now_datetime().strftime("%Y-%m-%d %H:%M:%S"),
         "sender_pool": [{"sender": s} for s in senders],
         "channels_json": json.dumps({"channels": plan["channels"], "goal": wave_goal, "source": src,
                                      "rules": plan["rules"], "start_at": start_at, "automation": auto},

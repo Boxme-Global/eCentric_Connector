@@ -2,6 +2,7 @@ import datetime as dt
 import json
 import os
 import sys
+import types
 import unittest
 
 APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -224,6 +225,8 @@ class FakeFrappe:
     def __init__(self, t, single):
         self.t, self.single, self.conf = t, single, {}
         self.db = FakeDB(self)
+        self.now = NOW  # site time; the server clock is never read
+        self.utils = types.SimpleNamespace(now_datetime=lambda: self.now)
 
     def get_all(self, dt_, filters=None, fields=None, **kw):
         out = []
@@ -277,6 +280,14 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(j2["status"], "Waiting Channel")
         self.assertEqual(self.t["KOC Campaign Member"][0]["last_message_status"], "Sent")
         self.assertEqual(self.t["KOC Broadcast Campaign"][0]["status"], "Completed")
+
+    def test_send_hours_and_sent_at_use_site_time(self):
+        D.in_window = self._orig[2]
+        self.f.now = dt.datetime(2026, 12, 19, 21, 30)          # after 21:00 on the site, 14:30 UTC
+        self.assertEqual(D.dispatch_waiting()["processed"], 0)
+        self.f.now = dt.datetime(2026, 12, 20, 8, 5)            # 08:05 on the site, 01:05 UTC
+        self.assertEqual(D.dispatch_waiting()["Sent"], 1)
+        self.assertEqual(self.t["KOC Message Job"][0]["sent_at"], "2026-12-20 08:05:00")
 
     def test_job_taken_by_another_worker_is_skipped(self):
         real_sql = self.f.db.sql

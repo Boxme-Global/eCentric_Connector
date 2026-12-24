@@ -108,7 +108,7 @@ class JobTests(unittest.TestCase):
     member = {"name": "KCM-1", "campaign": "C1", "sample_tracking_no": "GHN1", "shipping_rev": 2}
 
     def test_text_rotation_is_stable_and_rendered(self):
-        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn")
+        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn", now=NOW)
         a = L.make_job("SHIPPED", self.member, "K1", L.JOB_ZALO, "S1", cfg_with("SHIPPED")["steps"]["SHIPPED"], v, "K1:SHIPPED", "r2")
         b = L.make_job("SHIPPED", self.member, "K1", L.JOB_ZALO, "S1", cfg_with("SHIPPED")["steps"]["SHIPPED"], v, "K1:SHIPPED", "r2")
         self.assertEqual(a["rendered_text"], b["rendered_text"])
@@ -117,14 +117,14 @@ class JobTests(unittest.TestCase):
         self.assertEqual((a["status"], a["channel"], a["sender"]), ("Queued", "Zalo", "S1"))
 
     def test_zns_job_carries_param_json_and_waits_for_channel(self):
-        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn")
+        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn", now=NOW)
         step = {"texts": {}, "zns_template": "518204", "zns_params": {"customer_name": "ho_ten", "tracking_no": "ma_van_don"}}
         job = L.make_job("SHIPPED", self.member, "K1", L.JOB_ZNS, None, step, v, "s")
         self.assertEqual(json.loads(job["rendered_text"]), {"customer_name": "Vinh", "tracking_no": "GHN1"})
         self.assertEqual((job["status"], job["zns_template_id"], job["sender"]), ("Waiting Channel", "518204", None))
 
     def test_image_goes_on_zalo_jobs_only(self):
-        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn")
+        v = L.build_values(self.member, "Colgate", {"name": "Vinh", "handle": "vinh"}, "SHIPPED", "https://x.vn", now=NOW)
         step = dict(cfg_with("SHIPPED")["steps"]["SHIPPED"], image="/files/a.png", zns_template="518204")
         self.assertEqual(L.make_job("SHIPPED", self.member, "K1", L.JOB_ZALO, "S1", step, v, "s")["image"], "/files/a.png")
         self.assertIsNone(L.make_job("SHIPPED", self.member, "K1", L.JOB_ZNS, None, step, v, "s")["image"])
@@ -141,7 +141,7 @@ class PersonalisationTests(unittest.TestCase):
             "payload": {"uu_dai": "Tặng 2 tuýp", "nhu_cau": "Video 30 giây", "x": "no"}}
 
     def test_campaign_values_fill_every_brand_placeholder(self):
-        v = L.build_values({"name": "M1"}, self.camp, {"name": "Vinh"}, "APPROVED", "https://x.vn")
+        v = L.build_values({"name": "M1"}, self.camp, {"name": "Vinh"}, "APPROVED", "https://x.vn", now=NOW)
         self.assertEqual((v["ten_brand"], v["chuong_trinh"], v["ten_chien_dich"]), ("Colgate", "Tết 2027", "Tết 2027"))
         self.assertEqual((v["uu_dai"], v["nhu_cau"], v["hoa_hong"]), ("Tặng 2 tuýp", "Video 30 giây", "12,5%"))
         self.assertEqual((v["ngay_bat_dau"], v["ngay_ket_thuc"], v["san_pham"]), ("05/01/2027", "01/02/2027", "Kem A, Bàn chải B"))
@@ -381,7 +381,7 @@ if __name__ == "__main__":
 class StatusPlaceholderTests(unittest.TestCase):
     def test_every_event_has_a_status_and_next_step(self):
         for ev in L.EVENTS:
-            v = L.build_values({"name": "KCM-1"}, {"campaign_name": "C"}, {"name": "A"}, ev, "https://x")
+            v = L.build_values({"name": "KCM-1"}, {"campaign_name": "C"}, {"name": "A"}, ev, "https://x", now=NOW)
             self.assertTrue(v["trang_thai"], ev)
             self.assertTrue(v["viec_tiep_theo"], ev)
         self.assertIn("trang_thai", L.PLACEHOLDERS)
@@ -389,7 +389,7 @@ class StatusPlaceholderTests(unittest.TestCase):
     def test_generic_zns_template_params_all_filled(self):
         step = {"zns_template": "518204", "zns_params": {"customer_name": "ho_ten", "status": "trang_thai",
                                                           "next_step": "viec_tiep_theo"}}
-        v = L.build_values({"name": "KCM-1", "campaign": "C"}, {"campaign_name": "C"}, {"name": "A"}, "REJECTED", "")
+        v = L.build_values({"name": "KCM-1", "campaign": "C"}, {"campaign_name": "C"}, {"name": "A"}, "REJECTED", "", now=NOW)
         job = L.make_job("REJECTED", {"name": "KCM-1", "campaign": "C"}, "K1", L.JOB_ZNS, None, step, v, 1)
         ok, err = zns.check({"status": "approved", "params_json": json.dumps(["customer_name", "status", "next_step"])},
                             json.loads(job["rendered_text"]))

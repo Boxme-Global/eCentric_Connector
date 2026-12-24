@@ -19,6 +19,7 @@ except ImportError:  # offline unit tests
 
 from ecentric_tiktok.bridge import routed
 from ecentric_tiktok.messaging.sla import compute_sla_reminders
+from ecentric_tiktok.outreach import guard as sender_guard
 
 CFG_KEY = "koc_lifecycle_cfg"
 CURSOR_KEY = "koc_lifecycle_cursor"
@@ -373,7 +374,7 @@ def load_campaign(name, cache=None):
     cache = {} if cache is None else cache
     if name not in cache:
         c = frappe.db.get_value("KOC Campaign", name, ["campaign_name", "organization", "start_date", "end_date",
-                                                       "max_tap_commission_pct", "notification_policy_json"],
+                                                       "max_tap_commission_pct", "notification_policy_json", "run_for"],
                                 as_dict=True) or {}
         org = c.get("organization")
         brand = (frappe.db.get_value("CRM Organization", org, "organization_name") or org) if org else ""
@@ -443,6 +444,7 @@ def emit_lifecycle_events(now=None):
     templates, enabled, cache = template_map(), _enabled_channels(), {}
     base = frappe.utils.get_url()
     made = {}
+    switches = sender_guard.brand_switches()
     for ev, m, extra, deadline in items:
         step = cfg["steps"].get(ev) or {}
         if not step.get("enabled"):
@@ -451,14 +453,19 @@ def emit_lifecycle_events(now=None):
         if frappe.db.exists(JOB, {"dedup_key": key}):
             continue
         rec, full = _recipient(m["campaign"], m["creator"], cache)
-        channel, info = decide_channel(step, rec, enabled, templates)
-        values = build_values(m, load_campaign(m["campaign"], camps), {"name": full.get("name"), "handle": full.get("handle")}, ev, base, deadline)
+        camp = load_campaign(m["campaign"], camps)
+        allowed = sender_guard.allowed_channels(camp.get("run_for"), camp.get("organization"), switches)
+        channel, info = decide_channel(step, rec, {k: v and k in allowed for k, v in enabled.items()}, templates)
+        error = "NO_CHANNEL"
+        if not channel and decide_channel(step, rec, enabled, templates)[0]:  # only the sender rule stopped it
+            error, info = sender_guard.NOT_ALLOWED, sender_guard.NOT_ALLOWED_TEXT
+        values = build_values(m, camp, {"name": full.get("name"), "handle": full.get("handle")}, ev, base, deadline)
         seed = f"{m['creator']}:{ev}"
         if channel:
             row = make_job(ev, m, m["creator"], channel, info if channel == JOB_ZALO else None, step, values, seed, extra)
         else:
             row = make_job(ev, m, m["creator"], JOB_ZNS, None, step, values, seed, extra)
-            row.update(status="Skipped", error_code="NO_CHANNEL", error_message=info, rendered_text="")
+            row.update(status="Skipped", error_code=error, error_message=info, rendered_text="")
         frappe.get_doc(row).insert(ignore_permissions=True)
         made[row["status"]] = made.get(row["status"], 0) + 1
     frappe.db.set_default(CURSOR_KEY, (now - dt.timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S"))

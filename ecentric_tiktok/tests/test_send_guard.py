@@ -10,7 +10,7 @@ from ecentric_tiktok.affiliate import send_guard as G  # noqa: E402
 from ecentric_tiktok.affiliate import seller  # noqa: E402
 from ecentric_tiktok.outreach import dispatch as D  # noqa: E402
 from ecentric_tiktok.tests.test_outreach_api import CHANNELS, SCHEMA, FakeFrappe, tables  # noqa: E402
-from ecentric_tiktok.outreach import api  # noqa: E402
+from ecentric_tiktok.outreach import api, guard  # noqa: E402
 
 CAMP = {"organization": "ORG-A", "tiktok_shop": "SHOP-A"}
 SHOP = {"tiktok_shop_id": "111", "organization": "ORG-A"}
@@ -105,7 +105,7 @@ class ReviewAndStart(unittest.TestCase):
     def setUp(self):
         self.t = tables()
         self.f = FakeFrappe(self.t, SCHEMA)
-        api.frappe = seller.frappe = self.f
+        api.frappe = guard.frappe = seller.frappe = self.f
 
     def preview(self):
         return api.wave_preview("KCP-1", {"creators": ["C1"]}, "ordered", CHANNELS)

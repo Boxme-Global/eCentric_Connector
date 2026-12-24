@@ -34,6 +34,7 @@ R_BLACKLIST = "blacklist"
 R_NO_CHANNEL = "no_channel"
 R_OTHER_WAVE = "other_wave"
 R_RECENT_CONTACT = "recent_contact"
+R_BRAND_CHANNEL = "brand_channel"  # same value as guard.REASON
 
 
 class WavePlanError(ValueError):
@@ -108,8 +109,8 @@ def pick_zalo_sender(relationships, senders):
     return usable[0] if usable else None
 
 
-def availability(rec, cfg_by_code):
-    """{channel: (usable: bool, reason: str)} for one recipient."""
+def availability(rec, cfg_by_code, allowed=None):
+    """{channel: (usable: bool, reason: str)} for one recipient. allowed: channels this campaign may use."""
     out = {}
     rel = pick_zalo_sender(rec.get("zalo_relationships"), rec.get("senders"))
     is_friend = bool(rel and rel.get("is_friend"))
@@ -127,6 +128,10 @@ def availability(rec, cfg_by_code):
     tk = rec.get("tiktok") or {}
     has_tk = bool(tk.get("open_id") or tk.get("im_uid"))
     out[TIKTOK_IM] = (has_tk, "" if has_tk else "no_tiktok")
+    if allowed is not None:
+        for code in CHANNELS:
+            if out[code][0] and code not in allowed:
+                out[code] = (False, R_BRAND_CHANNEL)
     return out, rel
 
 
@@ -162,7 +167,7 @@ def render(text, values):
 
 
 def plan_wave(campaign, recipients, send_mode, channels, zns_templates=None, tiktok_invite=None,
-              include_consider=(), exclude=(), values=None):
+              include_consider=(), exclude=(), values=None, allowed=None):
     """Build the wave plan the UI reviews (wave_preview) and wave_start executes.
 
     recipients: [{creator_key, handle, name, has_phone, zalo_relationships[], senders{}, zalo_oa{}, tiktok{},
@@ -186,7 +191,7 @@ def plan_wave(campaign, recipients, send_mode, channels, zns_templates=None, tik
         if not key or key in seen:
             continue
         seen.add(key)
-        avail, rel = availability(rec, cfg_by_code)
+        avail, rel = availability(rec, cfg_by_code, allowed)
         usable = [c for c in enabled if avail[c][0]]
         planned = usable[:1] if send_mode == "ordered" else usable
         row = {
@@ -209,7 +214,9 @@ def plan_wave(campaign, recipients, send_mode, channels, zns_templates=None, tik
         if rec.get("blacklisted"):
             row.update(group="cannot", reason=R_BLACKLIST, channel_planned=[])
         elif not planned:
-            row.update(group="cannot", reason=R_NO_CHANNEL, reason_if_none=R_NO_CHANNEL)
+            blocked = any(avail[c][1] == R_BRAND_CHANNEL for c in enabled)
+            why = R_BRAND_CHANNEL if blocked else R_NO_CHANNEL
+            row.update(group="cannot", reason=why, reason_if_none=why)
         elif key in exclude:
             row.update(group="excluded", reason="excluded")
         elif (rec.get("other_wave") or rec.get("recent_contact")) and key not in include:

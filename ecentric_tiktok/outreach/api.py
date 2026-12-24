@@ -17,6 +17,7 @@ except ImportError:  # offline unit tests
         return s
 
 from ecentric_tiktok.bridge import routed
+from ecentric_tiktok.outreach import guard as sender_guard
 from ecentric_tiktok.outreach import plan as P
 from ecentric_tiktok.outreach.report import wave_report as build_report
 
@@ -352,12 +353,13 @@ def _build(campaign, source, send_mode, channels, tiktok_invite, include_conside
     try:
         plan = P.plan_wave(campaign, recipients, send_mode, _json(channels, []), zns_templates=zns_template_rows(),
                            tiktok_invite=_json(tiktok_invite, None), include_consider=_json(include_consider, []),
-                           exclude=_json(exclude, []), values=_default_values(campaign, _json(values, {})))
+                           exclude=_json(exclude, []), values=_default_values(campaign, _json(values, {})),
+                           allowed=sender_guard.campaign_channels(campaign))
     except P.WavePlanError as exc:
         frappe.throw(str(exc))
     plan["source"] = meta
     plan["rules"] = rules
-    by_rule = {"blacklist": 0, "other_wave": 0, "recent_contact": 0, "no_channel": 0}
+    by_rule = {"blacklist": 0, "other_wave": 0, "recent_contact": 0, "no_channel": 0, "brand_channel": 0}
     for r in plan["recipients"]:
         if r["group"] in ("cannot", "consider") and r.get("reason") in by_rule:
             by_rule[r["reason"]] += 1
@@ -523,6 +525,9 @@ def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="orde
         if row.get("campaign_member"):  # a queued Zalo job wins over a waiting channel for the member badge
             prev = touched.get(row["campaign_member"])
             touched[row["campaign_member"]] = "Queued" if "Queued" in (prev, row["status"]) else row["status"]
+    for row in plan["recipients"]:  # waiting list: reachable, but not by a sender this campaign may use
+        if row.get("reason") == sender_guard.REASON:
+            _record_blocked(campaign, d.name, row)
     if _has("KOC Campaign Member", "last_message_status"):
         for m, status in touched.items():
             frappe.db.set_value("KOC Campaign Member", m, "last_message_status", status)
@@ -534,6 +539,18 @@ def wave_start(campaign, source, plan_key=None, request_id=None, send_mode="orde
     frappe.db.commit()
     return {"wave": d.name, "jobs_created": jobs, "invites_created": invites,
             "members_created": members.get("_created", 0)}
+
+
+def _record_blocked(campaign, wave, row):
+    """A Skipped job, so blocked KOCs stay listed on the wave; nothing ever leases or dispatches it."""
+    key = f"KMJ:{wave}:{row['creator_key']}:blocked"
+    if frappe.db.exists(JOB, {"dedup_key": key}):
+        return
+    channel = next(c for c, why in row["unavailable"].items() if why == sender_guard.REASON)
+    frappe.get_doc({"doctype": JOB, "broadcast": wave, "campaign": campaign, "creator": row["creator_key"],
+                    "channel": P.JOB_CHANNEL_LABEL[channel], "action": "Message", "source": "Campaign", "step": "first",
+                    "status": "Skipped", "error_code": sender_guard.NOT_ALLOWED,
+                    "error_message": sender_guard.NOT_ALLOWED_TEXT, "dedup_key": key}).insert()
 
 
 BASE_WAVE_FIELDS = ("doctype", "title", "campaign", "channel", "status", "started_at", "total_targets")
@@ -686,8 +703,9 @@ def wave_report(campaign=None, wave=None):
             frappe.throw(_("Wave not found."))
     _require_ops(campaign)
     jfilters = {"broadcast": wave} if wave else {"campaign": campaign}
-    jobs = frappe.get_list(JOB, filters=jfilters, fields=["creator", "status", "sent_at", "replied_at"] +
-                           (["channel"] if _has(JOB, "channel") else []), limit_page_length=0)
+    jobs = [j for j in frappe.get_list(JOB, filters=jfilters, fields=["creator", "status", "sent_at", "replied_at", "error_code"]
+                                       + (["channel"] if _has(JOB, "channel") else []), limit_page_length=0)
+            if j.error_code != sender_guard.NOT_ALLOWED]  # blocked KOCs were never targeted
     camp = campaign or frappe.db.get_value(WAVE, wave, "campaign")
     targets = {j.creator for j in jobs if j.creator}
     keyf = {"campaign": camp, "creator": ["in", list(targets) or [""]]}

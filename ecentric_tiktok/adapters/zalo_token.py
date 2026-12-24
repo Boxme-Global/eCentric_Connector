@@ -47,16 +47,26 @@ def exchange(conf, refresh_token, http_post=None, now=None):
     return {"ok": 1, "access": access, "refresh": refresh, "expires_at": int(now or time.time()) + ttl}
 
 
+def _stored(frappe, field):
+    """The stored token, or None when there is none or the site can no longer read it (encryption_key was changed)."""
+    from frappe.utils.password import get_decrypted_password
+    try:
+        return get_decrypted_password(DOCTYPE, NAME, field, raise_exception=False)
+    except frappe.ValidationError:  # "Encryption key is invalid": the seed in site config takes over
+        frappe.clear_last_message()
+        return None
+
+
 def refresh_oa_token(http_post=None):
     """Scheduler entry. Stores the new pair at once (the refresh token is single-use)."""
     import frappe
-    from frappe.utils.password import get_decrypted_password, set_encrypted_password
+    from frappe.utils.password import set_encrypted_password
     conf = frappe.conf
     if not configured(conf):
         return {"skipped": "NOT_CONFIGURED"}
     state = json.loads(frappe.db.get_default(STATE_KEY) or "{}")
     seed = fingerprint(conf.get("zalo_oa_refresh_token"))
-    stored = get_decrypted_password(DOCTYPE, NAME, F_REFRESH, raise_exception=False)
+    stored = _stored(frappe, F_REFRESH)
     token = conf.get("zalo_oa_refresh_token") if (not stored or state.get("seed") != seed) else stored
     res = exchange(conf, token, http_post)
     if not res["ok"]:
@@ -80,9 +90,8 @@ def current_access_token(frappe=None):
         import frappe
     conf = frappe.conf
     if configured(conf):
-        from frappe.utils.password import get_decrypted_password
         state = json.loads(frappe.db.get_default(STATE_KEY) or "{}")
-        live = get_decrypted_password(DOCTYPE, NAME, F_ACCESS, raise_exception=False)
+        live = _stored(frappe, F_ACCESS)
         if live and state.get("seed") == fingerprint(conf.get("zalo_oa_refresh_token")) \
                 and int(state.get("expires_at") or 0) > time.time():
             return live

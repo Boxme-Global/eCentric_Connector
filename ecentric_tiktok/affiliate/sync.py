@@ -175,28 +175,28 @@ def _changes(existing, values):
 
 # ---------- upsert (store-agnostic) ----------
 
-def upsert_order_rows(rows, store, now_str):
+def upsert_order_rows(rows, store, now_str, realm=REALM):
     stats = {"inserted": 0, "updated": 0, "unchanged": 0}
     for row in rows:
         links = store.resolve_order_links(row["_link"])
         existing = store.get(ORDER_DT, row["name"])
         if existing is None:
-            values = dict(row, sources_seen=REALM, **links)
+            values = dict(row, sources_seen=realm, **links)
             if row["settle_status"] == "Settled":
-                values["order_settled_at"] = now_str
+                values.setdefault("order_settled_at", now_str)
             store.insert(ORDER_DT, values)
             stats["inserted"] += 1
             continue
         values = dict(row)
-        seen = {s.strip() for s in (existing.get("sources_seen") or "").split(",") if s.strip()} | {REALM}
+        seen = {s.strip() for s in (existing.get("sources_seen") or "").split(",") if s.strip()} | {realm}
         values["sources_seen"] = ", ".join(sorted(seen, key=lambda r: -REALM_PRIORITY.get(r, 0)))
-        if REALM_PRIORITY.get(existing.get("winning_realm"), 0) > REALM_PRIORITY[REALM]:
+        if REALM_PRIORITY.get(existing.get("winning_realm"), 0) > REALM_PRIORITY[realm]:
             values = {"sources_seen": values["sources_seen"]}  # a higher realm owns the numbers
         for k, v in links.items():
             if v and not existing.get(k):
                 values[k] = v
         if values.get("settle_status") == "Settled" and not existing.get("order_settled_at"):
-            values["order_settled_at"] = now_str
+            values.setdefault("order_settled_at", now_str)
         diff = _changes(existing, values)
         if diff:
             store.update(ORDER_DT, existing["name"], diff)

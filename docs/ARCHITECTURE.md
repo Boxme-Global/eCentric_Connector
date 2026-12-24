@@ -491,6 +491,8 @@ Nguồn: `ecentric_tiktok/hooks.py`. Giờ theo múi giờ site.
 | `*/30 * * * *` | `affiliate.sync.poll` | Đơn affiliate + mẫu đang mở |
 | `*/5 * * * *` | `outreach.dispatch.dispatch_waiting` | Gửi job Zalo OA / ZNS / TikTok trong khung giờ |
 | `30 3 * * *` | `affiliate.sync.poll_deep` | Quét lại 60 ngày |
+| `15,45 * * * *` | `affiliate.tap_sync.poll` | Đơn TAP mới (bỏ qua khi chưa nối TAP) |
+| `50 4 * * *` | `affiliate.tap_sync.rescan` | Sản phẩm TAP, quét lại đơn TAP 60 ngày |
 | `0 4 * * *` | `audiences.tasks.refresh_segment_counts` | Đếm lại số KOC mỗi nhóm |
 | `0 4 * * *` | `koc_ops.region_aggregator.sync_creator_region_metrics` | Doanh số theo tỉnh |
 | `0 4 * * *` | `audiences.calibration.refresh_forecast_calibration` | Hiệu chỉnh dự báo theo lịch sử |

@@ -1,6 +1,6 @@
 """WS6: TikTok Affiliate Partner (TAP) reads — category assets, campaigns, campaign products, TAP orders.
 
-Read-only. Partner APIs need a partner token (a TAP account authorized the app) and `category_asset_cipher`;
+Reads, plus one write (generate_link). Partner APIs need a partner token (a TAP account authorized the app) and `category_asset_cipher`;
 they never take `shop_cipher`. The TAP token is received by tiktok/seller_oauth.py (start_partner_connect):
 this module never exchanges or refreshes tokens. Pure functions: take a client, return plain dicts (no Frappe).
 """
@@ -10,6 +10,7 @@ CATEGORY_ASSETS_PATH = "/authorization/202405/category_assets"
 CAMPAIGNS_PATH = "/affiliate_partner/202405/campaigns"
 CAMPAIGN_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}"
 PRODUCTS_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}/products"
+LINK_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}/products/{product_id}/promotion_link/generate"
 ORDERS_PATH = "/affiliate_partner/202603/orders/search"
 
 MARKET = "VN"
@@ -182,6 +183,7 @@ def normalize_order(o):
         "creator_commission": 0.0 if void else _money(o.get(f"{pre}_creator_standard_commission"))
         + _money(o.get(f"{pre}_creator_shop_ads_commission")) + _money(o.get(f"{pre}_creator_tap_bonus_commission")),
         "commission_is_actual": actual,
+        "fully_returned": str(o.get("fully_return") or "").lower() == "yes",
         "settle_status": settle or None,
         "create_time": o.get("create_time"),
         "settlement_time": o.get("settlement_time"),
@@ -201,13 +203,32 @@ def search_orders(client, cipher, create_time_ge=None, create_time_lt=None, camp
         body.update(create_time_ge=ge, create_time_lt=lt)
     if campaign_id:
         body["campaign_id"] = _id(campaign_id)
-    query = {"category_asset_cipher": cipher, "page_size": PAGE_SIZE}
+    return read_orders(client, cipher, body, max_pages)[0]
+
+
+def read_orders(client, cipher, body, max_pages):
+    """(rows, truncated): truncated is True when TikTok still had pages after max_pages."""
+    pages = _pages(client, "POST", ORDERS_PATH, {"category_asset_cipher": cipher, "page_size": PAGE_SIZE}, body,
+                   max_pages=max_pages)
     rows = {}
-    for page in _pages(client, "POST", ORDERS_PATH, query, body, max_pages=max_pages):
+    for page in pages:
         for o in page.get("sku_orders") or []:
             row = normalize_order(o)
             rows[row["name"]] = row  # a SKU repeated across pages keeps its latest copy
-    return list(rows.values())
+    return list(rows.values()), bool(pages and pages[-1].get("next_page_token"))
+
+
+# ---------- promotion link ----------
+
+def generate_link(client, cipher, campaign_id, product_id, creator_rate):
+    """Promotion link that pays creators creator_rate (0.01 % units). Needs a client with allow_write=True."""
+    path = LINK_PATH.format(campaign_id=_id(campaign_id), product_id=_id(product_id))
+    data = _call(lambda: client.request("POST", path, {"category_asset_cipher": cipher},
+                                        {"creator_commission_rate": int(creator_rate)}))
+    url = str(data.get("product_promotion_link") or "")
+    if not url.startswith("https://"):
+        raise TikTokApiError(-3, "TikTok returned no promotion link")
+    return url
 
 
 class MockClient:

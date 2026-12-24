@@ -80,3 +80,24 @@ fixtures. Frappe sync (DocTypes `KOC TAP Campaign`, `KOC TAP Campaign Product`, 
 | Seller token → `PartnerTokenRequired` | unit test with the real 401 payload above |
 | Live: `category_assets` returns ≥ 1 VN asset | one call with partner token, request_id saved |
 | JTBD: ops sees campaign list + product review status in ≤ 1 min | screen recording after Frappe sync PR |
+
+## Sync into the CRM (`affiliate/tap_sync.py`, 0.3.38)
+
+Skips while `mock_mode` is on or the TAP account is not connected. Uses the vault token, never a pasted one.
+
+| Job | When | What |
+|---|---|---|
+| `run_poll` | every 30 minutes | new TAP orders into `KOC Affiliate Order Item`; the first run reads the last 60 days |
+| `run_rescan` | nightly | approved products of campaigns with a TAP programme ID, then the last 60 days of orders again for settlements and returns |
+
+- TikTok filters TAP orders by creation time only, hence the second pass. Each 6-hour window is stored together with
+  its cursor; a run that hits its time budget, or an error, continues from there.
+- A row that also comes from the seller account keeps the seller's numbers; `sources_seen` lists both.
+- Orders match a KOC by TikTok nick and a campaign by TAP programme ID.
+- A product that has a promotion link keeps the link and its rates; only prices and the total rate are refreshed.
+  Products are never deleted.
+
+Methods for KOC Manager and System Manager: `programmes`, `sync_campaign(campaign)`,
+`generate_links(campaign, products, creator_pct, replace=0)` (20 products per call, result per product), `last_run`.
+
+Not checked against a real TAP account yet: field names come from the API specification.

@@ -1,7 +1,8 @@
 """WS4: poll TikTok seller sample applications and affiliate orders into KOC Sample Request / KOC Affiliate Order Item.
 
-Read-only against TikTok (TikTokClient.from_env, never touches tokens). Idempotent: a second run on the same data
-writes nothing. Pure mapping functions are importable without Frappe; FrappeStore does the DB work.
+Runs once per connected shop with the token stored in TikTok Token Vault (seller.vault_client), read-only against
+TikTok. Each shop has its own order cursor, and a shop that fails does not stop the others. Idempotent: a second run
+on the same data writes nothing. Pure mapping functions are importable without Frappe; FrappeStore does the DB work.
 """
 import datetime as dt
 import json
@@ -275,6 +276,9 @@ def run(client, store, now, deep=False, tz=DEFAULT_TZ):
 # ---------- Frappe store + scheduler entry points ----------
 
 class FrappeStore:
+    def __init__(self, shop_id=""):
+        self.cursor_key = f"{CURSOR_KEY}:{shop_id}" if shop_id else CURSOR_KEY
+
     def get(self, doctype, name):
         if not frappe.db.exists(doctype, name):
             return None
@@ -328,11 +332,11 @@ class FrappeStore:
         return {k: v for k, v in out.items() if v}
 
     def get_cursor(self):
-        raw = frappe.db.get_default(CURSOR_KEY)
+        raw = frappe.db.get_default(self.cursor_key)
         return dt.datetime.fromisoformat(raw) if raw else None
 
     def set_cursor(self, when):
-        frappe.db.set_default(CURSOR_KEY, when.isoformat())
+        frappe.db.set_default(self.cursor_key, when.isoformat())
 
 
 def _skip_reason():
@@ -348,32 +352,55 @@ def _cache():
 
 
 def poll(deep=False):
-    """Scheduler entry: every 30 min (deep=False) and once a day (deep=True)."""
+    """Scheduler entry: every 30 min (deep=False) and once a day (deep=True). One pass per connected shop."""
     if not frappe:
         return {"skipped": "no frappe context"}
     reason = _skip_reason()
     if reason:
         return {"skipped": reason}
-    from ecentric_tiktok.tiktok.client import TikTokApiError, TikTokClient
+    from ecentric_tiktok.affiliate import seller
 
+    shops = seller.connected_shops()
+    if not shops:
+        return {"skipped": "no connected shop"}
     lock = _cache().lock(LOCK_KEY, timeout=25 * 60)
     if not lock.acquire(blocking=False):
         return {"skipped": "previous run still active"}
+    report = {"started_at": dt.datetime.now(dt.timezone.utc).isoformat(), "deep": deep, "shops": {}}
     try:
-        report = run(TikTokClient.from_env(), FrappeStore(), dt.datetime.now(dt.timezone.utc), deep=deep,
-                     tz=frappe.utils.get_system_timezone() or DEFAULT_TZ)
-        frappe.db.commit()
-    except TikTokApiError as exc:
-        frappe.db.commit()  # rows already written are valid; cursor was not advanced if orders failed
-        report = {"error": str(exc), "code": exc.code}
-        frappe.log_error(title="WS4 TikTok sync", message=str(exc))
+        for shop in shops:
+            report["shops"][shop] = _poll_shop(shop, deep)
     finally:
         lock.release()
     report["finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-    report["ok"] = "error" not in report
+    report["ok"] = all("error" not in r for r in report["shops"].values())
     frappe.db.set_default(LAST_RUN_KEY, json.dumps(report, default=str)[:2000])
     frappe.db.commit()
     return report
+
+
+def _poll_shop(shop, deep):
+    """One shop; an error is reported and logged, never raised, so the next shop still runs."""
+    from ecentric_tiktok.affiliate import seller
+    from ecentric_tiktok.tiktok.client import TikTokApiError
+
+    try:
+        r = run(seller.vault_client(shop), FrappeStore(shop), dt.datetime.now(dt.timezone.utc), deep=deep,
+                tz=frappe.utils.get_system_timezone() or DEFAULT_TZ)
+        frappe.db.commit()
+        return {"orders": r["orders"], "samples": r["samples"]}
+    except TikTokApiError as exc:
+        frappe.db.commit()  # rows already written are valid; cursor was not advanced if orders failed
+        error = str(exc)
+    except (seller.ShopTokenExpired, seller.ShopTokenMissing) as exc:
+        error = str(exc)
+        if not deep:  # the shop has to be connected again: one log a day is enough
+            return {"error": error}
+    except Exception:  # noqa: BLE001 - one shop must not stop the others
+        frappe.db.rollback()
+        error = frappe.get_traceback()
+    frappe.log_error(title="WS4 TikTok sync", message=f"Shop {shop}\n{error}")
+    return {"error": error[-300:]}
 
 
 def poll_deep():

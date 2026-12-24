@@ -19,7 +19,7 @@ Main modules:
 | `affiliate/creators.py` | Creator marketplace search, detail, save shortlist to a KOC list (Ops only) |
 | `affiliate/collab.py` | Target collaboration invites, conflict check (no whitelisted API yet) |
 | `affiliate/im.py` | Affiliate IM: conversations, messages, send |
-| `affiliate/sync.py` | Sample applications + affiliate orders sync (`poll` every 30 min, `poll_deep` daily 03:30) |
+| `affiliate/sync.py` | Sample applications + affiliate orders of every connected shop (`poll` every 30 min, `poll_deep` daily 03:30) |
 | `outreach/` | Multi-channel outreach waves: plan, start, report (Ops only) |
 | `tiktok/webhook.py` | Receiver for webhooks forwarded by Omisell (see §5) |
 | `audiences/` | KOC segments, AI KOC planner, forecast |
@@ -40,7 +40,7 @@ The client reads `TIKTOK_*` env vars first, then these lower-case site config ke
 | --- | --- |
 | `tiktok_app_key` | App key of the shared app |
 | `tiktok_app_secret` | App secret (API signing and webhook signature check) |
-| `tiktok_sandbox_access_token` | Shop access token used in the test phase. Copied from Omisell; Omisell refreshes it, we never do |
+| `tiktok_sandbox_access_token` | Shop access token used in the test phase. Copied from Omisell; Omisell refreshes it, we never do. Not needed for the sample and order sync since 0.3.39 |
 | `tiktok_sandbox_shop_cipher` | Shop cipher for the same shop |
 | `ai_provider`, `gemini_api_key`, `openrouter_api_key`, `ai_kill_switch`, `ai_daily_budget_usd`, `ai_max_calls_per_user_day`, `ai_max_calls_per_site_day` | AI planner provider and spending caps |
 

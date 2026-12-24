@@ -4,8 +4,11 @@
 30 minutes, with the right status and commission, and never a duplicate row.
 
 ## Concept
-- One read-only poller (`ecentric_tiktok/affiliate/sync.py`) on `TikTokClient.from_env()`. No signing/HTTP of its own,
-  no token endpoints, no writes to TikTok. VN shop only (the env shop).
+- One read-only poller (`ecentric_tiktok/affiliate/sync.py`), one pass per connected shop (since 0.3.39) with the
+  token stored in TikTok Token Vault (`seller.connected_shops`, `seller.vault_client`). The site-config test token is
+  not used. No signing/HTTP of its own, no token endpoints, no writes to TikTok.
+- Each shop has its own order cursor. A shop that fails is reported in the last run and does not stop the others; an
+  expired token is logged once a day.
 - TikTok is the source of truth for **TikTok Native** samples and for seller affiliate orders. CRM-only data
   (Direct Warehouse samples, links Ops set by hand) is never overwritten.
 - Idempotent upsert: same input twice → 0 writes. Only changed fields are saved (keeps `track_changes` history clean).

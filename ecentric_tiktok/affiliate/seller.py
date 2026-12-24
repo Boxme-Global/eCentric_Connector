@@ -88,7 +88,6 @@ def search_shop_id():
 
 
 def client_for_shop(shop_id, allow_write=False):
-    from ecentric_tiktok.tiktok.client import TikTokClient
     shop_id = str(shop_id or "").strip()
     if not shop_id:
         raise ShopNotSet("the campaign has no TikTok shop")
@@ -96,6 +95,24 @@ def client_for_shop(shop_id, allow_write=False):
     if shop_id == test_shop:
         from ecentric_tiktok.affiliate.im import get_client
         return get_client(allow_write=allow_write)
+    return vault_client(shop_id, allow_write=allow_write)
+
+
+def connected_shops():
+    """TikTok ids of the real shops with a stored token (MOCK rows and rows without a cipher are left out)."""
+    rows = frappe.get_all(VAULT, filters={"token_realm": REALM}, fields=["ref_id", "tiktok_app", "cipher_value"],
+                          order_by="creation asc", limit_page_length=0)
+    out = []
+    for r in rows:
+        shop = str(r.get("ref_id") or "")
+        if shop.isdigit() and r.get("tiktok_app") and r.get("cipher_value") and shop not in out:
+            out.append(shop)
+    return out
+
+
+def vault_client(shop_id, allow_write=False):
+    """Client of one shop with the token this site stores for it, never the site-config test token."""
+    from ecentric_tiktok.tiktok.client import TikTokClient
     rows = frappe.get_all(VAULT, filters={"token_realm": REALM, "ref_id": shop_id},
                           fields=["name", "tiktok_app", "ref_id", "cipher_value", "expires_at"], limit_page_length=0)
     vault = pick_vault(rows, frappe.utils.now_datetime())  # expires_at is stored in site time

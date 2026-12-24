@@ -71,6 +71,11 @@ class Selection(unittest.TestCase):
         self.assertFalse(R.is_ours(row(ref="7495145721949095018"), sandbox_shop_id="7495145721949095018"))
         self.assertFalse(R.is_ours(row(app="")))
 
+    def test_own_tap_row_only(self):
+        self.assertTrue(R.is_ours(row(ref="VN", realm="TAP")))
+        self.assertFalse(R.is_ours(row(ref="MOCK-SHOP-01", realm="TAP")))
+        self.assertFalse(R.is_ours(row(ref="VN", realm="TAP", app="")))
+
     def test_due_inside_two_days(self):
         self.assertTrue(R.due(row(exp="2026-12-29 01:49:42"), NOW))
         self.assertFalse(R.due(row(exp="2026-12-30 03:21:00"), NOW))

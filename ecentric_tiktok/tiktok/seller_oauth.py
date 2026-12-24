@@ -4,6 +4,9 @@ The app's Redirect URL serves two systems. Only an authorization that eCentric o
 kept server-side for 15 minutes, used once) is exchanged here; every other callback is sent on, untouched, to the
 store-operations system's URL (site config tiktok_forward_callback_url) so its flow keeps working.
 These tokens are refreshed daily by seller_refresh.py; tokens shared with another system are never refreshed.
+
+The affiliate partner (TAP) account uses the same callback: start_partner_connect opens the link, and the state says
+which of the two is coming back, so a partner token can never be stored as a shop token or the other way round.
 """
 import datetime as dt
 import json
@@ -29,6 +32,11 @@ FORWARD_DEFAULT = "https://app.omisell.com/verify-platform-integration-user/tikt
 TOKEN_URL = "https://auth.tiktok-shops.com/api/v2/token/get"
 VAULT = "TikTok Token Vault"
 REALM = "TSP_SELLER"
+PARTNER_REALM = "TAP"
+PARTNER_REF = "VN"  # one TAP account, one market
+PARTNER_USER_TYPE = 3
+PARTNER_AUTH_BASE = "https://partner.tiktokshop.com/open/authorize"
+PARTNER_ROLES = {"System Manager", "KOC Manager"}
 BACK = {"brand": "/brand/settings?tab=connections", "ops": "/ops/koc-settings?tab=channels"}
 AUTH_BASE = "https://services.tiktokshop.com/open/authorize"
 SERVICE_ID = "7428581777436067590"  # app id, not a secret: it is in every authorization link
@@ -133,6 +141,46 @@ def start_seller_connect(organization):
                              STATE_PREFIX + nonce), "expires_in": STATE_TTL}
 
 
+def _partner_guard():
+    if not PARTNER_ROLES & set(frappe.get_roles(frappe.session.user)):
+        frappe.throw(_("Only eCentric managers can manage the TAP account."), frappe.PermissionError)
+
+
+@_whitelist
+def start_partner_connect():
+    """A one-time authorization link (15 minutes) for eCentric's own TAP account."""
+    _partner_guard()
+    nonce = secrets.token_hex(16)
+    frappe.cache().set_value(CACHE_KEY + nonce, json.dumps({
+        "user": frappe.session.user, "kind": "partner", "back": "ops"}), expires_in_sec=STATE_TTL)
+    return {"url": auth_link(_conf("tiktok_partner_auth_base", PARTNER_AUTH_BASE),
+                             str(_conf("tiktok_service_id", SERVICE_ID)), STATE_PREFIX + nonce),
+            "expires_in": STATE_TTL}
+
+
+def partner_row():
+    """Vault row of the TAP token eCentric received, or None. MOCK rows have another ref_id."""
+    rows = frappe.get_all(VAULT, filters={"token_realm": PARTNER_REALM, "ref_id": PARTNER_REF},
+                          fields=["name", "expires_at", "cipher_value"], order_by="modified desc", limit_page_length=1)
+    return rows[0] if rows else None
+
+
+@(frappe.whitelist(methods=["GET"]) if frappe else (lambda f: f))
+def partner_status(check=0):
+    """TAP connection state; check=1 also reads the first page of eCentric's own campaigns. Never returns a token."""
+    _partner_guard()
+    row = partner_row()
+    exp = row.expires_at if row else None
+    out = {"status": shop_status(exp, frappe.utils.now_datetime()), "expires_at": str(exp)[:19] if exp else ""}
+    if str(check) == "1" and out["status"] == "Connected":
+        from ecentric_tiktok.affiliate import tap
+        from ecentric_tiktok.tiktok.client import TikTokClient
+        key, secret = _keys()
+        client = TikTokClient(key, secret, frappe.get_doc(VAULT, row.name).get_password("access_token_enc"))
+        out["campaigns"] = tap.list_campaigns(client, row.cipher_value, campaign_type="MY_CAMPAIGNS", max_pages=1)
+    return out
+
+
 @(frappe.whitelist(methods=["GET"]) if frappe else (lambda f: f))
 def seller_status(organization):
     """This brand's shops with token state. Never returns a token or cipher."""
@@ -205,6 +253,23 @@ def save_seller_token(tok, app_key, app_secret, organization="", transport=None)
     return saved
 
 
+def save_partner_token(tok, app_key, app_secret, transport=None):
+    """Store the TAP token with its VN category cipher. Refuses a token that is not a partner token."""
+    from ecentric_tiktok.affiliate import tap
+    from ecentric_tiktok.tiktok.client import TikTokClient
+    if str(tok.get("user_type")) != str(PARTNER_USER_TYPE):
+        raise ValueError(f"not a partner (TAP) token: user_type {tok.get('user_type')}")
+    cipher = tap.vn_cipher(TikTokClient(app_key, app_secret, tok["access_token"], transport=transport))
+    app = _app_name(app_key)
+    name = frappe.db.get_value(VAULT, {"tiktok_app": app, "token_realm": PARTNER_REALM, "ref_id": PARTNER_REF}, "name")
+    doc = frappe.get_doc(VAULT, name) if name else frappe.new_doc(VAULT)
+    doc.update({"tiktok_app": app, "token_realm": PARTNER_REALM, "ref_id": PARTNER_REF, "cipher_value": cipher,
+                "access_token_enc": tok["access_token"], "refresh_token_enc": tok["refresh_token"],
+                "granted_scopes": tok["scopes"], "expires_at": _fmt(tok["access_expires_at"])})
+    doc.save(ignore_permissions=True)
+    return [PARTNER_REF]
+
+
 class ShopOwnedByOtherBrand(Exception):
     pass
 
@@ -237,13 +302,18 @@ def handle_callback():
         q = urllib.parse.urlencode({"app_key": app_key, "app_secret": app_secret, "auth_code": code,
                                     "grant_type": "authorized_code"})
         tok = parse_token(_http_get(f"{TOKEN_URL}?{q}"), time.time())
-        shops = save_seller_token(tok, app_key, app_secret, started.get("org") or "")
+        if started.get("kind") == "partner":
+            shops = save_partner_token(tok, app_key, app_secret)
+        elif str(tok.get("user_type")) == str(PARTNER_USER_TYPE):
+            raise ValueError("a partner (TAP) account came back on a shop link")
+        else:
+            shops = save_seller_token(tok, app_key, app_secret, started.get("org") or "")
         frappe.db.commit()
     except ShopOwnedByOtherBrand:
         frappe.db.rollback()
         _redirect(back + "&tiktok=owned")
     except Exception:  # noqa: BLE001 - the browser always lands on a page; details go to Error Log, no token
         frappe.db.rollback()
-        frappe.log_error(title="TikTok seller connect failed", message=frappe.get_traceback())
+        frappe.log_error(title=f"TikTok {started.get('kind') or 'seller'} connect failed", message=frappe.get_traceback())
         _redirect(back + "&tiktok=failed")
     _redirect(back + "&tiktok=connected&shops=" + str(len(shops)))

@@ -33,6 +33,11 @@ APIs at all, and even outside the tool a seller token is rejected. The app havin
    `seller_refresh` renews it two days before expiry; `partner_status?check=1` reads the campaigns as a live check.
    - The callback recognises its own link by `state`. That TikTok's partner page returns `state` unchanged is
      not verified yet: without it the code is forwarded like any foreign callback and nothing is stored.
+   - First real connection (2026-12-25): TikTok refused the stored cipher with `16032012 only affiliate partner cipher
+     can access this api`. A partner account can hold several VN categories and nothing in our copy of the docs says
+     which one is TAP, so `tap.vn_cipher` tries each on one campaign read and stores the one TikTok accepts; if none
+     is, the callback stores nothing and returns `tiktok=not_tap`. `disconnect_partner` deletes the stored token on
+     this site only, never the authorization at TikTok.
 4. With a partner token: call `category_assets` once → store `category_asset_cipher` per VN
    category → all TAP calls work.
 

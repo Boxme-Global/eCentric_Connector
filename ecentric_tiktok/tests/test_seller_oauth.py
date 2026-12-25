@@ -8,6 +8,7 @@ APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
+from ecentric_tiktok.affiliate.tap import PartnerTokenRequired  # noqa: E402
 from ecentric_tiktok.tiktok import seller_oauth as S  # noqa: E402
 
 OMI = "https://app.omisell.com/verify-platform-integration-user/tiktok"
@@ -215,7 +216,7 @@ class PartnerTests(unittest.TestCase):
 
     def test_shop_token_is_never_stored_as_tap(self):
         for user_type in (0, None):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(PartnerTokenRequired):
                 S.save_partner_token({"access_token": "AT", "user_type": user_type}, "k", "s")
 
     def test_save_partner_token_reads_cipher_and_upserts_one_row(self):
@@ -231,15 +232,43 @@ class PartnerTests(unittest.TestCase):
         orig = S._app_name, S._fmt
         S._app_name, S._fmt = lambda k: "APP", str
         body = {"code": 0, "data": {"category_assets": [
-            {"cipher": "TH1", "target_market": "TH"}, {"cipher": "VN1", "target_market": "VN"}]}}
+            {"cipher": "TH1", "target_market": "TH"}, {"cipher": "MCN1", "target_market": "VN"},
+            {"cipher": "VN1", "target_market": "VN"}]}}
+
+        def transport(method, url, *a, **k):
+            if "category_asset_cipher=MCN1" in url:
+                return 400, {}, json.dumps({"code": 16032012, "message": "only affiliate partner cipher"}).encode()
+            return 200, {}, json.dumps(body).encode()
         try:
             out = S.save_partner_token({"access_token": "AT", "refresh_token": "RT", "scopes": "x", "user_type": 3,
                                         "access_expires_at": 5}, "k", "s",
-                                       transport=lambda *a, **k: (200, {}, json.dumps(body).encode()))
+                                       transport=transport)
         finally:
             S._app_name, S._fmt = orig
         self.assertEqual(out, ["VN"])
         self.assertEqual((docs[0]["token_realm"], docs[0]["ref_id"], docs[0]["cipher_value"]), ("TAP", "VN", "VN1"))
+
+    def test_account_that_is_not_tap_gets_its_own_message(self):
+        f = FakeFrappe({"code": "C", "state": "ec1.p"}, "code=C&state=ec1.p")
+        f._cache.set_value(S.CACHE_KEY + "p", json.dumps({"kind": "partner", "back": "ops"}))
+        S._http_get = lambda url: {"code": 0, "data": dict(self.TOKEN, user_type=0)}
+        loc, _ = run(f)
+        self.assertEqual(loc, "/ops/koc-settings?tab=channels&tiktok=not_tap")
+        self.assertEqual(f.errors, ["TikTok partner connect failed"])
+
+    def test_disconnect_forgets_the_token_and_the_sync_positions(self):
+        f = FakeFrappe({}, "")
+        f.session = types.SimpleNamespace(user="u@x")
+        f.get_roles = lambda u: ["KOC Manager"]
+        asked, deleted, defaults = [], [], {}
+        f.get_all = lambda dt, filters, pluck: asked.append(filters) or ["ROW"]
+        f.delete_doc = lambda dt, name, **k: deleted.append((dt, name, k["delete_permanently"]))
+        f.db.set_default = defaults.__setitem__
+        S.frappe = f
+        self.assertEqual(S.disconnect_partner(), {"status": "Off"})
+        self.assertEqual(asked, [{"token_realm": "TAP", "ref_id": "VN"}])  # never a shop or MOCK row
+        self.assertEqual(deleted, [(S.VAULT, "ROW", True)])
+        self.assertEqual((len(defaults), set(defaults.values())), (3, {""}))
 
     def test_only_managers_open_the_link(self):
         f = FakeFrappe({}, "")
@@ -251,7 +280,7 @@ class PartnerTests(unittest.TestCase):
         f.throw = throw
         S.frappe = f
         f.get_roles = lambda u: ["KOC User", "Brand Portal User"]
-        for call in (S.start_partner_connect, S.partner_status):
+        for call in (S.start_partner_connect, S.partner_status, S.disconnect_partner):
             with self.assertRaises(PermissionError):
                 call()
         f.get_roles = lambda u: ["KOC Manager"]

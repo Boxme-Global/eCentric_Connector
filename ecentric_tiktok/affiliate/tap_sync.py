@@ -344,8 +344,11 @@ def programmes():
     client, cipher = _connected()
     linked = {str(c[TAP_FIELD]): c.name for c in frappe.get_all(
         CAMPAIGN_DT, filters={TAP_FIELD: ["is", "set"]}, fields=["name", TAP_FIELD], limit_page_length=0)}
-    return [dict(c, campaign=linked.get(c["campaign_id"], ""))
-            for c in tap.list_campaigns(client, cipher, campaign_type="MY_CAMPAIGNS") if c["status"] != "CLOSED"]
+    try:
+        rows = tap.list_campaigns(client, cipher, campaign_type="MY_CAMPAIGNS")
+    except tap.PartnerTokenRequired:
+        frappe.throw(frappe._("The connected account is not a TAP account. Connect the TAP account again."))
+    return [dict(c, campaign=linked.get(c["campaign_id"], "")) for c in rows if c["status"] != "CLOSED"]
 
 
 @_post

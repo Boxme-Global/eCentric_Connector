@@ -119,6 +119,72 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(T.rescan_start(None, NOW), oldest)
         self.assertEqual(T.rescan_start(NOW - dt.timedelta(days=20), NOW), NOW - dt.timedelta(days=20))
         self.assertEqual(T.rescan_start(NOW - dt.timedelta(hours=20), NOW), oldest)
+        self.assertEqual(T.rescan_start(NOW - dt.timedelta(hours=24, seconds=30), NOW), oldest)  # last night finished
+
+
+class RescanTests(unittest.TestCase):
+    def rescan(self, clock):
+        c, t = client({(ORD, None): (200, "orders_p2.json")})
+        store = Store()
+        store.get_cursor = store.cursors.get
+        out = T.rescan_orders(c, "CIPH", store, NOW, clock=clock)
+        return out, [call["body"]["create_time_ge"] for call in t.calls]
+
+    def test_recent_days_first_then_the_older_ones(self):
+        out, starts = self.rescan(lambda: 0)
+        self.assertEqual(starts[0], int((NOW - T.RECENT).timestamp()))
+        self.assertEqual(starts[14 * 4], int((NOW - T.LOOKBACK).timestamp()))
+        self.assertEqual(len(starts), 60 * 4)
+        self.assertTrue(out["recent"]["done"] and out["older"]["done"])
+
+    def test_a_slow_recent_pass_still_leaves_time_for_older_days(self):
+        ticks = iter([0, 0, T.RECENT_BUDGET, T.RECENT_BUDGET, T.RESCAN_BUDGET])
+        out, starts = self.rescan(lambda: next(ticks))
+        self.assertEqual(starts, [int((NOW - T.RECENT).timestamp()), int((NOW - T.LOOKBACK).timestamp())])
+        self.assertFalse(out["recent"]["done"])
+
+
+class McnProbeTests(unittest.TestCase):
+    ROWS = [{"id": "1", "sku_id": "a", "creator_username": "x", "shop_name": "S", "quantity": 2,
+             "price": {"amount": "100"}, "settle_status": "SETTLED"},
+            {"id": "1", "sku_id": "b", "creator_username": "x", "shop_name": "S", "quantity": 1,
+             "price": {"amount": "50"}, "settle_status": "INELIGIBLE"},
+            {"id": "2", "sku_id": "a", "creator_username": "y", "shop_name": "S", "quantity": 1,
+             "price": {"amount": "10"}, "settle_status": "PENDING", "fully_return": "Yes"}]
+
+    def test_totals_without_names_or_order_ids(self):
+        out = tap.summarize_cap_orders(self.ROWS)
+        self.assertEqual((out["rows"], out["orders"], out["creators"], out["shops"]), (3, 2, 2, 1))
+        self.assertEqual((out["gmv"], out["gmv_without_cancelled_and_returned"]), (260, 200))
+        self.assertNotIn('"x"', json.dumps(out))
+
+    def test_reads_one_local_day_with_the_mcn_category(self):
+        assets = [{"cipher": "TAPC", "category_id": "1", "category_name": "Match-Up", "market": "VN"},
+                  {"cipher": "CAPC", "category_id": "2", "category_name": "Creator Management", "market": "VN"}]
+        seen = {}
+
+        def read(c, cipher, ge, lt, max_pages):
+            seen.update(cipher=cipher, ge=ge, lt=lt)
+            return self.ROWS, False
+
+        saved = tap.list_category_assets, tap.read_cap_orders
+        tap.list_category_assets, tap.read_cap_orders = (lambda c: assets), read
+        try:
+            out = T.mcn_day(None, "2026-11-15", "Asia/Ho_Chi_Minh")
+        finally:
+            tap.list_category_assets, tap.read_cap_orders = saved
+        start = dt.datetime(2026, 11, 14, 17, 0, tzinfo=UTC).timestamp()
+        self.assertEqual(seen, {"cipher": "CAPC", "ge": start, "lt": start + 86400})
+        self.assertEqual((out["day"], out["orders"], out["truncated"]), ("2026-11-15", 2, False))
+
+    def test_missing_mcn_category_names_what_is_authorized(self):
+        saved = tap.list_category_assets
+        tap.list_category_assets = lambda c: [{"cipher": "TAPC", "category_name": "Match-Up"}]
+        try:
+            with self.assertRaisesRegex(tap.PartnerTokenRequired, "Match-Up"):
+                tap.cap_cipher(None)
+        finally:
+            tap.list_category_assets = saved
 
 
 class ProductTests(unittest.TestCase):

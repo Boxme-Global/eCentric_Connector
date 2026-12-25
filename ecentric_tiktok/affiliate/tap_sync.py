@@ -6,6 +6,7 @@ account is connected, or while KOC Settings.mock_mode is on. Reads are idempoten
 Orders: TikTok filters TAP orders by creation time only, so there are two passes. `run_poll` reads new orders forward from
 a cursor. `run_rescan` walks the last 60 days again to pick up settlements and returns. Both work in 6-hour windows,
 commit each window with its cursor and stop at a time budget, so a long first run continues on the next schedule.
+The rescan reads the last 14 days every night, where settlements and returns happen, and the older days with the time left.
 """
 import datetime as dt
 import json
@@ -30,12 +31,16 @@ SETTLE_MAP = {"CUSTOMER UNPAID": "Unpaid", "PENDING": "Ordered", "FROZEN": "Orde
 WINDOW = dt.timedelta(hours=6)
 OVERLAP = dt.timedelta(hours=2)
 LOOKBACK = dt.timedelta(days=60)
+RECENT = dt.timedelta(days=14)
 MAX_PAGES = 200  # of 50 orders, per window
 POLL_BUDGET = 8 * 60
 RESCAN_BUDGET = 20 * 60
+RECENT_BUDGET = 15 * 60  # part of RESCAN_BUDGET: the older days always get the rest
 MAX_LINKS = 20  # per request: one TikTok call each
 NEW_KEY = "ecentric_tiktok_tap_orders_synced_to"
-RESCAN_KEY = "ecentric_tiktok_tap_orders_rescanned_to"
+RESCAN_KEY = "ecentric_tiktok_tap_orders_rescanned_to"  # the older days
+RECENT_KEY = "ecentric_tiktok_tap_orders_recent_rescanned_to"
+PROBE_KEY = "ecentric_tiktok_mcn_probe"
 LAST_RUN_KEY = "ecentric_tiktok_tap_last_run"
 LOCK_KEY = "ecentric_tiktok:tap_sync"
 
@@ -105,7 +110,8 @@ def fetch_window(client, cipher, ge, lt):
     return rows
 
 
-def sync_orders(client, cipher, store, start, end, cursor_key, deadline, tz=sync.DEFAULT_TZ, clock=time.monotonic):
+def sync_orders(client, cipher, store, start, end, cursor_key, deadline, tz=sync.DEFAULT_TZ, clock=time.monotonic,
+                now=None):
     """Windows from start to end, oldest first. The cursor moves after each stored window, so stopping is safe."""
     stats = {"inserted": 0, "updated": 0, "unchanged": 0, "from": start.isoformat()}
     at = start
@@ -113,7 +119,7 @@ def sync_orders(client, cipher, store, start, end, cursor_key, deadline, tz=sync
         lt = min(at + WINDOW, end)
         rows = [map_order(o, tz) for o in fetch_window(client, cipher, at, lt)]
         store.prefetch(sync.ORDER_DT, [r["name"] for r in rows])
-        now_str = end.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M:%S")
+        now_str = (now or end).astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M:%S")
         for k, v in sync.upsert_order_rows(rows, store, now_str, realm=REALM).items():
             stats[k] += v
         store.set_cursor(cursor_key, lt)
@@ -127,10 +133,34 @@ def new_order_start(cursor, now):
     return max(cursor - OVERLAP, now - LOOKBACK) if cursor else now - LOOKBACK
 
 
-def rescan_start(cursor, now):
-    """Continue an unfinished walk; a finished one (or none) starts again at the oldest day."""
-    oldest = now - LOOKBACK
-    return cursor if cursor and oldest < cursor < now - dt.timedelta(days=1) else oldest
+def rescan_start(cursor, end, span=LOOKBACK):
+    """Continue an unfinished walk; one within two days of its end (or none) starts again at its oldest day.
+
+    Two days, not one: last night's finished walk ends a few seconds more or less than a day before tonight's end.
+    """
+    oldest = end - span
+    return cursor if cursor and oldest < cursor < end - dt.timedelta(days=2) else oldest
+
+
+def rescan_orders(client, cipher, store, now, tz=sync.DEFAULT_TZ, clock=time.monotonic):
+    started = clock()
+    older_end = now - RECENT
+    recent = sync_orders(client, cipher, store, rescan_start(store.get_cursor(RECENT_KEY), now, RECENT), now,
+                         RECENT_KEY, started + RECENT_BUDGET, tz, clock)
+    older_start = rescan_start(store.get_cursor(RESCAN_KEY), older_end, LOOKBACK - RECENT)
+    older = sync_orders(client, cipher, store, older_start, older_end, RESCAN_KEY, started + RESCAN_BUDGET, tz, clock,
+                        now=now)
+    return {"recent": recent, "older": older}
+
+
+# ---------- MCN (CAP) probe ----------
+
+def mcn_day(client, day, tz=sync.DEFAULT_TZ):
+    """Totals of the MCN orders created on one local day (YYYY-MM-DD). Reads only."""
+    start = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(), ZoneInfo(tz))
+    rows, truncated = tap.read_cap_orders(client, tap.cap_cipher(client), start.timestamp(),
+                                          (start + dt.timedelta(days=1)).timestamp(), MAX_PAGES)
+    return dict(tap.summarize_cap_orders(rows), day=day, truncated=truncated)
 
 
 # ---------- products ----------
@@ -301,8 +331,7 @@ def run_rescan():
                 frappe.db.rollback()
                 report["products"][c.name] = {"error": str(exc)}
         now = dt.datetime.now(dt.timezone.utc)
-        report["rescan"] = sync_orders(client, cipher, store, rescan_start(store.get_cursor(RESCAN_KEY), now), now,
-                                       RESCAN_KEY, time.monotonic() + RESCAN_BUDGET, _tz())
+        report["rescan"] = rescan_orders(client, cipher, store, now, _tz())
     return _run(work)
 
 
@@ -391,6 +420,40 @@ def generate_links(campaign, products, creator_pct, replace=0):
         frappe.db.commit()  # the link exists at TikTok: keep it even if a later product fails
         res.update(status="created", url=url, partner_pct=partner_pct)
     return out
+
+
+def run_mcn_probe(day):
+    try:
+        out = mcn_day(connection()[0], day, _tz())
+    except (TapNotConnected, TikTokApiError, tap.PartnerTokenRequired) as exc:
+        out = {"day": day, "error": str(exc)}
+    frappe.db.set_default(PROBE_KEY, json.dumps(out))
+    frappe.db.commit()
+
+
+@_post
+def probe_mcn_orders(day):
+    """Queue a read of one day of MCN orders; read the totals with mcn_probe. Writes no order."""
+    from ecentric_tiktok.tiktok.seller_oauth import _partner_guard
+    _partner_guard()
+    try:
+        day = dt.date.fromisoformat(str(day)).isoformat()
+    except ValueError:
+        frappe.throw(frappe._("Give the day as YYYY-MM-DD."))
+    if _mock():
+        frappe.throw(frappe._("Turn off mock mode to use the TAP account."))
+    _connected()
+    frappe.db.set_default(PROBE_KEY, json.dumps({"day": day, "status": "queued"}))
+    path = f"{__name__}.run_mcn_probe"
+    frappe.enqueue(path, queue="long", timeout=20 * 60, job_id=path, deduplicate=True, day=day)
+    return {"day": day, "status": "queued"}
+
+
+@_get
+def mcn_probe():
+    from ecentric_tiktok.tiktok.seller_oauth import _partner_guard
+    _partner_guard()
+    return json.loads(frappe.db.get_default(PROBE_KEY) or "{}")
 
 
 @_get

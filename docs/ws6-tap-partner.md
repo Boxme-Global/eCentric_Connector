@@ -96,8 +96,10 @@ Skips while `mock_mode` is on or the TAP account is not connected. Uses the vaul
 | Job | When | What |
 |---|---|---|
 | `run_poll` | every 30 minutes | new TAP orders into `KOC Affiliate Order Item`; the first run reads the last 60 days |
-| `run_rescan` | nightly | approved products of campaigns with a TAP programme ID, then the last 60 days of orders again for settlements and returns |
+| `run_rescan` | nightly | approved products of campaigns with a TAP programme ID, then the last 14 days of orders again for settlements and returns, then days 15-60 with the time left |
 
+- `probe_mcn_orders(day)` (manager, POST) queues a read of one day of MCN (CAP) orders with the Creator Management
+  category; `mcn_probe` returns the totals. No order is stored.
 - TikTok filters TAP orders by creation time only, hence the second pass. Each 6-hour window is stored together with
   its cursor; a run that hits its time budget, or an error, continues from there.
 - A row that also comes from the seller account keeps the seller's numbers; `sources_seen` lists both.

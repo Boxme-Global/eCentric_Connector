@@ -16,7 +16,9 @@ ORDERS_PATH = "/affiliate_partner/202603/orders/search"
 MARKET = "VN"
 USER_TYPE_CODE = 36009005  # seller/creator token on a partner API: "your user type can not access this interface"
 CIPHER_CODE = 16032012  # another partner role's category: "only affiliate partner cipher can access this api"
+PARAM_CODE = 16032001  # "Invalid parameter ..."
 CAMPAIGN_STATUSES = ("READY", "UPCOMING", "ONGOING", "CLOSED")
+ANY_STATUS = "UNSPECIFIED"  # TikTok refuses a campaign list without a status
 CAMPAIGN_TYPES = ("MY_CAMPAIGNS", "GS_SELLING_CAMPAIGNS", "SELLER_CAMPAIGNS", "EXCLUSIVE_TIKTOK_SHOP")
 REVIEW_STATUSES = ("PENDING", "APPROVED", "REJECTED", "PENDING_CLOSED", "CLOSED")
 SETTLE_STATUSES = ("CUSTOMER UNPAID", "PENDING", "SETTLED", "INELIGIBLE", "FROZEN")
@@ -92,6 +94,9 @@ def vn_cipher(client):
             list_campaigns(client, a["cipher"], campaign_type="MY_CAMPAIGNS", max_pages=1)
         except PartnerTokenRequired:
             continue
+        except TikTokApiError as exc:
+            if exc.code != PARAM_CODE:  # TikTok checks the partner role before the parameters: this one is TAP
+                raise
         return a["cipher"]
     names = ", ".join(f"{a['category_name'] or '?'} ({a['category_id']})" for a in assets)
     raise PartnerTokenRequired(f"None of the account's VN categories is an affiliate partner (TAP) one: {names}")
@@ -118,7 +123,7 @@ def normalize_campaign(c):
 
 def list_campaigns(client, cipher, status=None, campaign_type=None, max_pages=20):
     query = {"category_asset_cipher": cipher, "page_size": PAGE_SIZE,
-             "status": _check(status, CAMPAIGN_STATUSES, "status"),
+             "status": _check(status, CAMPAIGN_STATUSES, "status") or ANY_STATUS,
              "type": _check(campaign_type, CAMPAIGN_TYPES, "campaign_type")}
     return [normalize_campaign(c) for page in _pages(client, "GET", CAMPAIGNS_PATH, query, max_pages=max_pages)
             for c in page.get("campaigns") or []]

@@ -9,7 +9,7 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from ecentric_tiktok.affiliate import tap
-from ecentric_tiktok.tiktok.client import TikTokClient
+from ecentric_tiktok.tiktok.client import TikTokApiError, TikTokClient
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures", "ws6")
 
@@ -64,6 +64,26 @@ class TapTests(unittest.TestCase):
             tap.vn_cipher(c)
         self.assertIn("202612191249008914E2C7AC5E7225E160", str(ctx.exception))
         self.assertNotIn("partner-token", str(ctx.exception))
+
+    def test_campaign_list_always_sends_a_status(self):
+        c, t = client({(CAMP, None): (200, "campaigns_p2.json")})
+        tap.list_campaigns(c, "C", campaign_type="MY_CAMPAIGNS", max_pages=1)
+        self.assertEqual(t.calls[0]["query"]["status"], "UNSPECIFIED")
+
+    def test_probe_keeps_the_cipher_that_passes_the_role_check(self):
+        body = {"code": 0, "data": {"category_assets": [
+            {"cipher": "CAP", "target_market": "VN"}, {"cipher": "TAP", "target_market": "VN"}]}}
+
+        def run(tap_code):
+            def transport(method, url, *a, **k):
+                if tap.CATEGORY_ASSETS_PATH in url:
+                    return 200, {}, json.dumps(body).encode()
+                code = tap.CIPHER_CODE if "category_asset_cipher=CAP" in url else tap_code
+                return 400, {}, json.dumps({"code": code, "message": "m"}).encode()
+            return tap.vn_cipher(TikTokClient("k", "s", "t", transport=transport))
+        self.assertEqual(run(tap.PARAM_CODE), "TAP")
+        with self.assertRaises(TikTokApiError):  # any other failure proves nothing about the role
+            run(105005)
 
     def test_no_affiliate_partner_category_is_named(self):
         body = {"code": 0, "data": {"category_assets": [

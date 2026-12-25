@@ -38,6 +38,9 @@ APIs at all, and even outside the tool a seller token is rejected. The app havin
      which one is TAP, so `tap.vn_cipher` tries each on one campaign read and stores the one TikTok accepts; if none
      is, the callback stores nothing and returns `tiktok=not_tap`. `disconnect_partner` deletes the stored token on
      this site only, never the authorization at TikTok.
+   - The eCentric account holds two VN categories: `Creator Management` and `Seller and Scalable Creator Match-Up`
+     (TAP). The campaign list needs a `status`; without one TikTok answers `16032001` (seen 2026-12-25), so
+     `UNSPECIFIED` is sent when no filter is wanted.
 4. With a partner token: call `category_assets` once → store `category_asset_cipher` per VN
    category → all TAP calls work.
 

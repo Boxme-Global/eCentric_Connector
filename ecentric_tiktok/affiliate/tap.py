@@ -12,6 +12,8 @@ CAMPAIGN_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}"
 PRODUCTS_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}/products"
 LINK_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}/products/{product_id}/promotion_link/generate"
 ORDERS_PATH = "/affiliate_partner/202603/orders/search"
+CAP_ORDERS_PATH = "/affiliate_partner/202603/cap_order/search"  # orders of creators managed as an MCN (CAP)
+CAP_CATEGORY = "creator management"
 
 MARKET = "VN"
 USER_TYPE_CODE = 36009005  # seller/creator token on a partner API: "your user type can not access this interface"
@@ -100,6 +102,16 @@ def vn_cipher(client):
         return a["cipher"]
     names = ", ".join(f"{a['category_name'] or '?'} ({a['category_id']})" for a in assets)
     raise PartnerTokenRequired(f"None of the account's VN categories is an affiliate partner (TAP) one: {names}")
+
+
+def cap_cipher(client):
+    """Cipher of the Creator Management (MCN) category; TAP and CAP are separate categories of one authorization."""
+    assets = list_category_assets(client)
+    for a in assets:
+        if CAP_CATEGORY in str(a["category_name"] or "").lower():
+            return a["cipher"]
+    names = ", ".join(str(a["category_name"]) for a in assets) or "none"
+    raise PartnerTokenRequired(f"The Creator Management category is not authorized. Authorized VN categories: {names}")
 
 
 # ---------- campaigns ----------
@@ -234,6 +246,34 @@ def read_orders(client, cipher, body, max_pages):
             row = normalize_order(o)
             rows[row["name"]] = row  # a SKU repeated across pages keeps its latest copy
     return list(rows.values()), bool(pages and pages[-1].get("next_page_token"))
+
+
+# ---------- MCN (CAP) orders: counted only, nothing is stored yet ----------
+
+def read_cap_orders(client, cipher, ge, lt, max_pages):
+    """(TikTok's SKU rows created in [ge, lt), truncated)."""
+    pages = _pages(client, "POST", CAP_ORDERS_PATH, {"category_asset_cipher": cipher, "page_size": PAGE_SIZE},
+                   {"create_time_ge": int(ge), "create_time_lt": int(lt)}, max_pages=max_pages)
+    rows = {(o.get("id"), o.get("sku_id")): o for page in pages for o in page.get("sku_orders") or []}
+    return list(rows.values()), bool(pages and pages[-1].get("next_page_token"))
+
+
+def summarize_cap_orders(rows):
+    """Totals to compare with the MCN report file. No names and no order ids leave this function."""
+    gmv = sales = 0.0
+    settle = {}
+    for o in rows:
+        status = (o.get("settle_status") or "").upper()
+        value = _money(o.get("price")) * int(o.get("quantity") or 0)
+        settle[status] = settle.get(status, 0) + 1
+        gmv += value
+        if status != "INELIGIBLE" and str(o.get("fully_return") or "").lower() != "yes":
+            sales += value
+    return {"rows": len(rows), "orders": len({o.get("id") for o in rows}),
+            "creators": len({o.get("creator_username") for o in rows if o.get("creator_username")}),
+            "shops": len({o.get("shop_name") for o in rows if o.get("shop_name")}),
+            "gmv": round(gmv), "gmv_without_cancelled_and_returned": round(sales), "settle_status": settle,
+            "fields": sorted({key for o in rows[:50] for key in o})}
 
 
 # ---------- promotion link ----------

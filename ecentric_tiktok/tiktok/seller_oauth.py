@@ -171,7 +171,8 @@ def partner_status(check=0):
     _partner_guard()
     row = partner_row()
     exp = row.expires_at if row else None
-    out = {"status": shop_status(exp, frappe.utils.now_datetime()), "expires_at": str(exp)[:19] if exp else ""}
+    out = {"status": shop_status(exp, frappe.utils.now_datetime()), "expires_at": str(exp)[:19] if exp else "",
+           "can_disconnect": bool(row)}
     if str(check) == "1" and out["status"] == "Connected":
         from ecentric_tiktok.affiliate import tap
         from ecentric_tiktok.tiktok.client import TikTokClient
@@ -179,6 +180,20 @@ def partner_status(check=0):
         client = TikTokClient(key, secret, frappe.get_doc(VAULT, row.name).get_password("access_token_enc"))
         out["campaigns"] = tap.list_campaigns(client, row.cipher_value, campaign_type="MY_CAMPAIGNS", max_pages=1)
     return out
+
+
+@_whitelist
+def disconnect_partner():
+    """Forget the TAP token on this site, so sync stops until an account is connected again. The app's authorization at
+    TikTok is left alone: other systems share the app. Sync positions are cleared, since the next account may differ."""
+    _partner_guard()
+    from ecentric_tiktok.affiliate import tap_sync
+    for name in frappe.get_all(VAULT, filters={"token_realm": PARTNER_REALM, "ref_id": PARTNER_REF}, pluck="name"):
+        frappe.delete_doc(VAULT, name, ignore_permissions=True, delete_permanently=True)
+    for key in (tap_sync.NEW_KEY, tap_sync.RESCAN_KEY, tap_sync.LAST_RUN_KEY):
+        frappe.db.set_default(key, "")
+    frappe.db.commit()
+    return {"status": "Off"}
 
 
 @(frappe.whitelist(methods=["GET"]) if frappe else (lambda f: f))
@@ -258,7 +273,7 @@ def save_partner_token(tok, app_key, app_secret, transport=None):
     from ecentric_tiktok.affiliate import tap
     from ecentric_tiktok.tiktok.client import TikTokClient
     if str(tok.get("user_type")) != str(PARTNER_USER_TYPE):
-        raise ValueError(f"not a partner (TAP) token: user_type {tok.get('user_type')}")
+        raise tap.PartnerTokenRequired(f"not a partner (TAP) token: user_type {tok.get('user_type')}")
     cipher = tap.vn_cipher(TikTokClient(app_key, app_secret, tok["access_token"], transport=transport))
     app = _app_name(app_key)
     name = frappe.db.get_value(VAULT, {"tiktok_app": app, "token_realm": PARTNER_REALM, "ref_id": PARTNER_REF}, "name")
@@ -312,8 +327,9 @@ def handle_callback():
     except ShopOwnedByOtherBrand:
         frappe.db.rollback()
         _redirect(back + "&tiktok=owned")
-    except Exception:  # noqa: BLE001 - the browser always lands on a page; details go to Error Log, no token
+    except Exception as exc:  # noqa: BLE001 - the browser always lands on a page; details go to Error Log, no token
         frappe.db.rollback()
         frappe.log_error(title=f"TikTok {started.get('kind') or 'seller'} connect failed", message=frappe.get_traceback())
-        _redirect(back + "&tiktok=failed")
+        from ecentric_tiktok.affiliate.tap import PartnerTokenRequired
+        _redirect(back + ("&tiktok=not_tap" if isinstance(exc, PartnerTokenRequired) else "&tiktok=failed"))
     _redirect(back + "&tiktok=connected&shops=" + str(len(shops)))

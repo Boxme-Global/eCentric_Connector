@@ -15,6 +15,7 @@ ORDERS_PATH = "/affiliate_partner/202603/orders/search"
 
 MARKET = "VN"
 USER_TYPE_CODE = 36009005  # seller/creator token on a partner API: "your user type can not access this interface"
+CIPHER_CODE = 16032012  # another partner role's category: "only affiliate partner cipher can access this api"
 CAMPAIGN_STATUSES = ("READY", "UPCOMING", "ONGOING", "CLOSED")
 CAMPAIGN_TYPES = ("MY_CAMPAIGNS", "GS_SELLING_CAMPAIGNS", "SELLER_CAMPAIGNS", "EXCLUSIVE_TIKTOK_SHOP")
 REVIEW_STATUSES = ("PENDING", "APPROVED", "REJECTED", "PENDING_CLOSED", "CLOSED")
@@ -46,6 +47,9 @@ def _call(fn):
             raise PartnerTokenRequired(
                 "This TikTok token is not a TAP partner token. Use the token from the TAP account's authorization "
                 f"(request_id={exc.request_id})") from None
+        if exc.code == CIPHER_CODE:
+            raise PartnerTokenRequired("The connected TikTok account or category is not an affiliate partner (TAP). "
+                                       f"Connect the TAP account again (request_id={exc.request_id})") from None
         raise
 
 
@@ -78,10 +82,19 @@ def list_category_assets(client, market=MARKET):
 
 
 def vn_cipher(client):
+    """The VN category cipher that affiliate partner APIs accept. A partner account can hold several VN categories
+    (one per partner role) and TikTok does not mark which one is TAP, so each is tried on one campaign read."""
     assets = list_category_assets(client)
     if not assets:
         raise PartnerTokenRequired("The TAP account has not authorized any VN business category for this app")
-    return assets[0]["cipher"]
+    for a in assets:
+        try:
+            list_campaigns(client, a["cipher"], campaign_type="MY_CAMPAIGNS", max_pages=1)
+        except PartnerTokenRequired:
+            continue
+        return a["cipher"]
+    names = ", ".join(f"{a['category_name'] or '?'} ({a['category_id']})" for a in assets)
+    raise PartnerTokenRequired(f"None of the account's VN categories is an affiliate partner (TAP) one: {names}")
 
 
 # ---------- campaigns ----------

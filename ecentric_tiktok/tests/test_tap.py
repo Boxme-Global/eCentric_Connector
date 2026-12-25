@@ -65,6 +65,19 @@ class TapTests(unittest.TestCase):
         self.assertIn("202612191249008914E2C7AC5E7225E160", str(ctx.exception))
         self.assertNotIn("partner-token", str(ctx.exception))
 
+    def test_no_affiliate_partner_category_is_named(self):
+        body = {"code": 0, "data": {"category_assets": [
+            {"cipher": "SECRET1", "target_market": "VN", "category": {"id": 7, "name": "Creator Agency"}}]}}
+
+        def transport(method, url, *a, **k):
+            if tap.CATEGORY_ASSETS_PATH in url:
+                return 200, {}, json.dumps(body).encode()
+            return 400, {}, json.dumps({"code": tap.CIPHER_CODE, "message": "m", "request_id": "R1"}).encode()
+        with self.assertRaises(tap.PartnerTokenRequired) as ctx:
+            tap.vn_cipher(TikTokClient("k", "s", "t", transport=transport))
+        self.assertIn("Creator Agency (7)", str(ctx.exception))
+        self.assertNotIn("SECRET1", str(ctx.exception))
+
     def test_campaigns_paginate_with_cipher_and_no_shop_cipher(self):
         c, t = client({(CAMP, None): (200, "campaigns_p1.json"), (CAMP, "p2"): (200, "campaigns_p2.json")})
         rows = tap.list_campaigns(c, "TTP_VNfixture0001", status="ONGOING")

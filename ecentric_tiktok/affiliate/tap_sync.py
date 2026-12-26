@@ -234,8 +234,10 @@ class TapStore(sync.FrappeStore):
         frappe.db.commit()
 
 
-# filled only when the DocType has them: rate without a TAP link, product picture, free samples, shop, leaf category, stock
-OPTIONAL_PRODUCT = {"open_commission_pct": "open_collab_commission_pct", "image_url": "image_url",
+# filled only when the DocType has them: rate without a TAP link, creator rate TikTok reports for the programme (also when a
+# link keeps its own rate in creator_commission_pct), product picture, free samples, shop, leaf category, stock
+OPTIONAL_PRODUCT = {"open_commission_pct": "open_collab_commission_pct", "tiktok_creator_pct": "creator_commission_pct",
+                    "image_url": "image_url",
                     "tiktok_sample_stock": "sample_quota", "tap_shop_name": "shop_name", "tap_category": "category",
                     "tap_category_id": "category_id", "tap_stock": "inventory"}
 
@@ -398,28 +400,30 @@ def generate_links(campaign, products, creator_pct, replace=0):
     """Create promotion links for KOC Campaign Product rows at one creator rate; at most MAX_LINKS per call.
 
     A product that already has a link is skipped unless replace=1: whether TikTok keeps the old link alive is unknown.
+    A link already at this rate is never made again. TikTok answers with the link only, so the stored rate is the requested one.
     """
     tap_id = _campaign(campaign)
     names = json.loads(products) if isinstance(products, str) else list(products or [])
     if not names or len(names) > MAX_LINKS:
         frappe.throw(frappe._("Choose 1 to {0} products.").format(MAX_LINKS))
     rows = frappe.get_all(PRODUCT_DT, filters={"name": ["in", names], "campaign": campaign},
-                          fields=["name", "tiktok_product_id", "total_commission_pct", "promotion_url"], limit_page_length=0)
+                          fields=["name"], limit_page_length=0)
     client, cipher = _connected(allow_write=True)
     out = []
     for r in rows:
         res = {"product": r.name}
         out.append(res)
-        if r.promotion_url and str(replace) != "1":
+        # Locked until the commit: a second request for this product waits here and then sees the link of the first one.
+        doc = frappe.get_doc(PRODUCT_DT, r.name, for_update=True)
+        if doc.promotion_url and (str(replace) != "1" or float(doc.creator_commission_pct or 0) == float(creator_pct or 0)):
             res["status"] = "has_link"
             continue
         try:
-            rate, partner_pct = link_rates(r.total_commission_pct, creator_pct)
-            url = tap.generate_link(client, cipher, tap_id, r.tiktok_product_id, rate)
+            rate, partner_pct = link_rates(doc.total_commission_pct, creator_pct)
+            url = tap.generate_link(client, cipher, tap_id, doc.tiktok_product_id, rate)
         except (ValueError, TikTokApiError, tap.PartnerTokenRequired) as exc:
             res.update(status="error", error=str(exc))
             continue
-        doc = frappe.get_doc(PRODUCT_DT, r.name)
         doc.update({"promotion_url": url, "creator_commission_pct": rate / 100, "partner_commission_pct": partner_pct})
         doc.save(ignore_permissions=True)  # checked above; the partner rate sits on permlevel 1
         frappe.db.commit()  # the link exists at TikTok: keep it even if a later product fails

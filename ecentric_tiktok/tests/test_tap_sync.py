@@ -249,8 +249,8 @@ class ProductTests(unittest.TestCase):
 
     def test_optional_fields_are_stored_only_when_the_doctype_has_them(self):
         product = {"open_collab_commission_pct": 10.0, "image_url": "https://img/1", "sample_quota": 0, "inventory": 0,
-                   "shop_name": "S" * 200, "category": "Baby formula", "category_id": "12222"}
-        want = {"open_commission_pct": 10.0, "image_url": "https://img/1", "tiktok_sample_stock": 0, "tap_stock": 0,
+                   "shop_name": "S" * 200, "category": "Baby formula", "category_id": "12222", "creator_commission_pct": 8.0}
+        want = {"open_commission_pct": 10.0, "tiktok_creator_pct": 8.0, "image_url": "https://img/1", "tiktok_sample_stock": 0, "tap_stock": 0,
                 "tap_shop_name": "S" * 140, "tap_category": "Baby formula", "tap_category_id": "12222"}
         store = T.TapStore()
         with mock.patch.object(T, "frappe", Site(columns=want)):
@@ -272,6 +272,15 @@ class ProductTests(unittest.TestCase):
         self.assertEqual((row["tap_shop_name"], row["tap_category"], row["tap_category_id"], row["tap_stock"]),
                          ("Friso Store Vietnam", "Baby formula", "12222", 89))
         self.assertEqual((again["updated"], again["unchanged"]), (0, first["inserted"]))
+
+    def test_the_rate_tiktok_reports_is_kept_beside_the_rate_of_the_link(self):
+        site = Site(PRODUCT_COLUMNS + ("tiktok_creator_pct",))
+        self.pull(site, times=1)
+        row = next(r for r in site.rows.values() if r["tiktok_product_id"] == PID)
+        row.update(promotion_url="https://x", creator_commission_pct=8.0, tiktok_creator_pct=0)
+        self.pull(site, times=1)
+        row = next(r for r in site.rows.values() if r["tiktok_product_id"] == PID)
+        self.assertEqual((row["creator_commission_pct"], row["tiktok_creator_pct"]), (8.0, 10.0))
 
     def test_products_sync_on_a_site_without_the_new_fields(self):
         site = Site(PRODUCT_COLUMNS)
@@ -341,8 +350,14 @@ class LinkTests(unittest.TestCase):
             tap.generate_link(c, "CIPH", CID, PID, 800)
         self.assertEqual(t.calls, [])
 
-    def generate(self, rows, answers, **kw):
+    def generate(self, rows, answers, meanwhile=None, **kw):
+        """meanwhile: what another request stored after this one read the list and before it got the row lock."""
         docs, calls = {r["name"]: dict(r) for r in rows}, []
+
+        def locked(dt_, name, for_update=False):
+            self.assertTrue(for_update)
+            docs[name].update((meanwhile or {}).get(name, {}))
+            return Doc(**docs[name])
 
         class Doc(types.SimpleNamespace):
             def update(self, v):
@@ -362,7 +377,7 @@ class LinkTests(unittest.TestCase):
         fake = types.SimpleNamespace(
             _=lambda s: s, throw=lambda m, *a: (_ for _ in ()).throw(ValueError(m)),
             get_all=lambda *a, **k: [types.SimpleNamespace(**r) for r in rows],
-            get_doc=lambda dt_, name: Doc(name=name), db=types.SimpleNamespace(commit=lambda: None))
+            get_doc=locked, db=types.SimpleNamespace(commit=lambda: None))
         saved = T.frappe, T._campaign, T._connected
         T.frappe, T._campaign, T._connected = fake, lambda c: CID, lambda allow_write=False: (Client(), "CIPH")
         try:
@@ -371,7 +386,8 @@ class LinkTests(unittest.TestCase):
             T.frappe, T._campaign, T._connected = saved
 
     def row(self, i, **kw):
-        return dict({"name": f"P{i}", "tiktok_product_id": str(i), "total_commission_pct": 10, "promotion_url": ""}, **kw)
+        return dict({"name": f"P{i}", "tiktok_product_id": str(i), "total_commission_pct": 10, "promotion_url": "",
+                     "creator_commission_pct": 0}, **kw)
 
     def test_one_failure_does_not_stop_the_rest_and_old_links_stay(self):
         rows = [self.row(1), self.row(2), self.row(3, promotion_url="https://old"), self.row(4, total_commission_pct=5), self.row(5)]
@@ -388,6 +404,12 @@ class LinkTests(unittest.TestCase):
         self.assertEqual((out[0]["status"], docs["P3"]["promotion_url"]), ("created", "https://new"))
         with self.assertRaises(ValueError):
             self.generate([self.row(i) for i in range(T.MAX_LINKS + 1)], [])
+
+    def test_two_requests_at_once_make_one_link(self):
+        first = {"P1": {"promotion_url": "https://first", "creator_commission_pct": 8.0}}
+        for replace, before in ((0, self.row(1)), (1, self.row(1, promotion_url="https://zero", creator_commission_pct=10.0))):
+            out, docs, calls = self.generate([before], [], meanwhile=first, replace=replace)
+            self.assertEqual((out[0]["status"], docs["P1"]["promotion_url"], calls), ("has_link", "https://first", []))
 
 
 if __name__ == "__main__":

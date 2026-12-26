@@ -106,10 +106,13 @@ Skips while `mock_mode` is on or the TAP account is not connected. Uses the vaul
 - Orders match a KOC by TikTok nick and a campaign by TAP programme ID. The nick is kept in `creator_username` also when
   no KOC has it. A KOC or nick already on the order is never replaced.
 - A product that has a promotion link keeps the link and its rates; only prices and the total rate are refreshed.
+  The creator rate TikTok reports for the programme goes to `tiktok_creator_pct`, to compare with the rate of the link.
   Products are never deleted. Shop name, leaf category (name and id) and stock are stored too.
 - A field the site does not have yet is skipped, so the app and the DocTypes can be updated in any order.
 
 Methods for KOC Manager and System Manager: `programmes`, `sync_campaign(campaign)`,
 `generate_links(campaign, products, creator_pct, replace=0)` (20 products per call, result per product), `last_run`.
+The rate a link pays is `creator_commission_rate` in the request; TikTok answers with the link only, no rate. The product row
+is locked while its link is made, so two requests at once make one link.
 
 Not checked against a real TAP account yet: field names come from the API specification.

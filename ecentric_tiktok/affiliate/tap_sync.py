@@ -231,8 +231,9 @@ class TapStore(sync.FrappeStore):
         frappe.db.commit()
 
 
-# filled only when the DocType has them: rate without a TAP link, product picture
-OPTIONAL_PRODUCT = {"open_commission_pct": "open_collab_commission_pct", "image_url": "image_url"}
+# filled only when the DocType has them: rate without a TAP link, product picture, free samples
+OPTIONAL_PRODUCT = {"open_commission_pct": "open_collab_commission_pct", "image_url": "image_url",
+                    "tiktok_sample_stock": "sample_quota"}
 
 
 class TapNotConnected(Exception):

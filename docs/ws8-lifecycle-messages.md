@@ -131,6 +131,9 @@ body to be confirmed against the docs before build. Until then, register in the 
 - Config: site default `koc_lifecycle_cfg` (JSON) written by `messaging.lifecycle_api.lifecycle_save`, which
   validates: >=3 texts per enabled Zalo personal step, known placeholders, existing ZNS template. The cursor
   starts at `enabled_from` (set on the first save with `enabled=true`).
+- Words per brand: `cfg.brands[<brand org>][<EVENT>]` = `{texts, texts_off, image}` replaces the shared words for
+  client campaigns of that brand (`brand_step`); on/off and the ZNS template stay shared. The editor for it lives in
+  the Server Script engine (CRM repository), this app only reads it.
 - REGISTERED fires on stage `Brand Reviewing` (assumption: the portal puts a self-registered KOC there);
   override with `cfg.stage_map`. DUE_SOON / OVERDUE fire once per deadline.
 - `cfg.only_creators` (list of KOC Creator names) limits the producer to test KOCs; empty = everyone.

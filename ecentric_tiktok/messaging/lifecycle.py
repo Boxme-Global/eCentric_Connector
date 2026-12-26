@@ -149,6 +149,33 @@ def validate_cfg(cfg, templates):
     return out, errors
 
 
+def brand_step(cfg, brand, event):
+    """What a campaign of this brand sends at a step: the brand's own words and image when it has them
+    (cfg["brands"][brand][event]), else the shared ones. On/off and the ZNS template are always shared."""
+    step = (cfg.get("steps") or {}).get(event) or {}
+    own = ((cfg.get("brands") or {}).get(brand or "") or {}).get(event)
+    if not own:
+        return step
+    return dict(step, texts=own.get("texts") or {}, texts_off=own.get("texts_off") or {}, image=own.get("image") or "")
+
+
+def validate_own_step(own, event):
+    """(clean, errors) for one brand's own words at one step: they replace the shared ones, so they are complete."""
+    own = own if isinstance(own, dict) else {}
+    on = [str(t).strip() for t in ((own.get("texts") or {}).get("zalo_personal") or []) if str(t).strip()]
+    off = [str(t).strip() for t in ((own.get("texts_off") or {}).get("zalo_personal") or []) if str(t).strip()]
+    image = str(own.get("image") or "").strip()
+    errors = []
+    if len(on) < MIN_TEXTS:
+        errors.append(f"{event}: at least {MIN_TEXTS} Zalo personal templates")
+    bad = {m for t in on + off for m in PH_RE.findall(t) if m not in PLACEHOLDERS}
+    if bad:
+        errors.append(f"{event}: unknown placeholder {sorted(bad)[0]}")
+    if image and not IMAGE_RE.match(image):
+        errors.append(f"{event}: image must be a JPG, PNG, WEBP or GIF uploaded on this site")
+    return {"texts": {"zalo_personal": on}, "texts_off": {"zalo_personal": off}, "image": image}, errors
+
+
 def _missing(text, values):
     """Known placeholders in text that have no value."""
     return {m for m in PH_RE.findall(text or "") if m in PLACEHOLDERS and not str(values.get(m) or "").strip()}
@@ -463,6 +490,8 @@ def emit_lifecycle_events(now=None):
             continue
         rec, full = _recipient(m["campaign"], m["creator"], cache)
         camp = load_campaign(m["campaign"], camps)
+        if camp.get("run_for") != "eCentric":
+            step = brand_step(cfg, camp.get("organization"), ev)
         allowed = sender_guard.allowed_channels(camp.get("run_for"), camp.get("organization"), switches)
         channel, info = decide_channel(step, rec, {k: v and k in allowed for k, v in enabled.items()}, templates)
         error = "NO_CHANNEL"

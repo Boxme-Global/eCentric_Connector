@@ -19,6 +19,7 @@ if _TEMP_STUB:
     sys.modules["frappe"] = _stub
 
 from ecentric_tiktok.omisell import api  # noqa: E402
+from ecentric_tiktok.tiktok import seller_oauth  # noqa: E402
 
 if _TEMP_STUB:
     del sys.modules["frappe"]
@@ -63,7 +64,7 @@ class Doc:
         return self.data.get(field)
 
 
-def fake_frappe(user="brand@x.vn", roles=("Brand Portal User",), orgs=("ORG-A",), conf=None):
+def fake_frappe(user="brand@x.vn", roles=("Brand Portal User",), orgs=("ORG-A",), conf=None, site_roles=()):
     store, cache, log, commits = {}, {}, [], []
     f = types.SimpleNamespace()
     f.PermissionError = PermissionError_
@@ -96,7 +97,7 @@ def fake_frappe(user="brand@x.vn", roles=("Brand Portal User",), orgs=("ORG-A",)
     f.new_doc = lambda dt: Doc(store, "CONN-%d" % (len(store) + 1))
     f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda k: False)
     f.db = types.SimpleNamespace(
-        exists=lambda dt, name: name in store,
+        exists=lambda dt, name: name in (site_roles if dt == "Role" else store),
         get_value=lambda *a, **kw: None,
         set_value=lambda dt, name, k, v=None, **kw: store.get(name, {}).update({k: v}) if dt == api.DT else None,
         sql=lambda q, *a: log.append("LOCK") if "for update" in q else None,
@@ -175,6 +176,84 @@ class TestMockGate(unittest.TestCase):
             st = api.get_status()
         self.assertTrue(st["ready"])
         self.assertTrue(st["organizations"][0]["can_manage"])
+
+
+class TestLevels(unittest.TestCase):
+    """Staff see, a manager connects and syncs, only the owner disconnects."""
+    SITE_ROLES = ("Brand Portal Manager", "Brand Portal Owner")
+
+    def _frappe(self, *levels):
+        f = fake_frappe(roles=("Brand Portal User",) + levels, site_roles=self.SITE_ROLES,
+                        conf={"omisell_mock": 1, "omisell_mock_orgs": "ORG-A"})
+        f._store["CONN-1"] = {"organization": "ORG-A", "status": "Connected"}
+        return f
+
+    def _flags(self):
+        o = api.get_status()["organizations"][0]
+        return o["can_connect"], o["can_manage"], o["can_disconnect"]
+
+    def test_staff_only_see(self):
+        f = self._frappe()
+        with mock.patch.object(api, "frappe", f):
+            self.assertEqual(self._flags(), (False, False, False))
+            for call in (lambda: api.start_connect("ORG-A"), lambda: api.sync_now("CONN-1"),
+                         lambda: api.save_shops("CONN-1", "[]"), lambda: api.disconnect("CONN-1")):
+                with self.assertRaises(PermissionError_):
+                    call()
+        self.assertEqual(f._store["CONN-1"]["status"], "Connected")
+
+    def test_manager_connects_but_cannot_disconnect(self):
+        f = self._frappe("Brand Portal Manager")
+        with mock.patch.object(api, "frappe", f):
+            self.assertEqual(self._flags(), (True, True, False))
+            self.assertIn("code=MOCK", api.start_connect("ORG-A")["url"])
+            with self.assertRaises(PermissionError_):
+                api.disconnect("CONN-1")
+        self.assertEqual(f._store["CONN-1"]["status"], "Connected")
+
+    def test_owner_disconnects(self):
+        f = self._frappe("Brand Portal Owner")
+        with mock.patch.object(api, "frappe", f):
+            self.assertEqual(self._flags(), (True, True, True))
+            self.assertEqual(api.disconnect("CONN-1"), {"ok": True})
+        self.assertEqual(f._store["CONN-1"]["status"], "Disconnected")
+
+    def test_owner_of_another_brand_is_refused(self):
+        f = self._frappe("Brand Portal Owner")
+        f._store["CONN-1"]["organization"] = "ORG-B"
+        with mock.patch.object(api, "frappe", f):
+            with self.assertRaises(PermissionError_):
+                api.disconnect("CONN-1")
+        self.assertEqual(f._store["CONN-1"]["status"], "Connected")
+
+    def test_site_without_level_roles_keeps_the_old_rule(self):
+        f = fake_frappe(conf={"omisell_mock": 1, "omisell_mock_orgs": "ORG-A"})
+        with mock.patch.object(api, "frappe", f):
+            self.assertEqual(self._flags(), (True, True, True))
+
+
+class TestSellerLevels(unittest.TestCase):
+    def _ctx(self, *levels, site_roles=TestLevels.SITE_ROLES):
+        f = fake_frappe(roles=("Brand Portal User",) + levels, site_roles=site_roles)
+        f.db.exists = lambda dt, name: name in site_roles if dt == "Role" else True
+        return f
+
+    def _call(self, f, org="ORG-A", **kw):
+        with mock.patch.object(api, "frappe", f), mock.patch.object(seller_oauth, "frappe", f), \
+                mock.patch.object(seller_oauth, "_", lambda s: s):
+            return seller_oauth._brand_ctx(org, **kw)
+
+    def test_staff_read_the_status_but_cannot_connect(self):
+        f = self._ctx()
+        self.assertTrue(self._call(f)["brand"])
+        with self.assertRaises(PermissionError_):
+            self._call(f, connect=True)
+
+    def test_manager_connects_own_brand_only(self):
+        f = self._ctx("Brand Portal Manager")
+        self._call(f, connect=True)
+        with self.assertRaises(PermissionError_):
+            self._call(f, org="ORG-B", connect=True)
 
 
 class TestCallback(unittest.TestCase):

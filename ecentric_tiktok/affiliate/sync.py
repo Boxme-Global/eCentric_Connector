@@ -42,7 +42,7 @@ SETTLE_MAP = {
     "INELIGIBLE": "Refunded Cancelled",
 }
 CONTENT_TYPES = ("SHOP", "VIDEO", "LIVE", "PRE_LIVE", "PROMOTION_PAGE", "LINKSHARE")
-OPTIONAL_FIELDS = {ORDER_DT: ("content_type", "content_id")}
+OPTIONAL_FIELDS = {ORDER_DT: ("content_type", "content_id", "creator_username")}
 OPTIONAL_KEYS = {k for fields in OPTIONAL_FIELDS.values() for k in fields}
 ORDER_PAGE_SIZE = 100
 SAMPLE_PAGE_SIZE = 50
@@ -289,7 +289,7 @@ class FrappeStore:
         return frappe.get_doc(SAMPLE_DT, name).as_dict() if name else None
 
     def _known(self, doctype, values):
-        """Drop fields the DocType does not have yet (content_type/content_id until their schema is applied)."""
+        """Drop fields the DocType does not have yet (until their schema is applied)."""
         meta = frappe.get_meta(doctype)
         optional = OPTIONAL_FIELDS.get(doctype, ())
         return {k: v for k, v in values.items() if k not in optional or meta.has_field(k)}
@@ -311,7 +311,8 @@ class FrappeStore:
         return frappe.db.get_value("KOC Creator", {"handle_norm": username}, "name")
 
     def resolve_order_links(self, link):
-        out = {"creator": self._creator(link.get("creator_username"))}
+        nick = link.get("creator_username")
+        out = {"creator": self._creator(nick), "creator_username": nick}  # the nick stays when no KOC has it
         if link.get("tap_campaign_id"):
             out["campaign"] = frappe.db.get_value("KOC Campaign", {"tiktok_tap_campaign_id": link["tap_campaign_id"]}, "name")
         return {k: v for k, v in out.items() if v}

@@ -48,6 +48,51 @@ class Store(sync.MemoryStore):
         super().insert(doctype, values)
 
 
+ORDER_COLUMNS = ("tiktok_order_id", "tiktok_sku_id", "tiktok_product_id", "campaign", "creator", "content_type", "content_id",
+                 "winning_realm", "sources_seen", "settle_status", "ordered_qty", "returned_qty", "currency", "gross_gmv_amount",
+                 "settled_nmv_amount", "creator_commission_amt", "partner_commission_amt", "order_created_at", "order_settled_at")
+PRODUCT_COLUMNS = ("campaign", "tiktok_product_id", "product_name", "promotion_url", "min_price", "max_price",
+                   "total_commission_pct", "creator_commission_pct", "partner_commission_pct")
+
+
+class Row(dict):
+    __getattr__ = dict.get
+
+
+class Site:
+    """One DocType as Frappe keeps it: saving drops unknown fields, reading an unknown column fails."""
+
+    def __init__(self, columns, creators=None):
+        self.columns, self.creators, self.rows = set(columns), creators or {}, {}
+        self.db = types.SimpleNamespace(commit=lambda: None, get_value=self.get_value)
+
+    def get_value(self, doctype, filters, field):
+        return self.creators.get(filters.get("handle_norm")) if doctype == "KOC Creator" else None
+
+    def get_meta(self, doctype):
+        return types.SimpleNamespace(has_field=self.columns.__contains__)
+
+    def get_all(self, doctype, filters, fields, limit_page_length):
+        unknown = set(fields) - self.columns - {"name"}
+        if unknown:
+            raise RuntimeError(f"Unknown column {sorted(unknown)}")
+        return [Row({f: r.get(f) for f in fields}) for r in self.rows.values()]
+
+    def get_doc(self, doctype, name=None):
+        site, values = self, dict(doctype) if name is None else dict(self.rows[name])
+
+        class Doc:
+            def update(self, changes):
+                values.update(changes)
+
+            def save(self, ignore_permissions=False):
+                key = name or (f"KORD-{values['tiktok_order_id']}-{values['tiktok_sku_id']}" if "tiktok_sku_id" in values
+                               else "KCPROD-" + values["tiktok_product_id"])
+                site.rows[key] = dict({k: v for k, v in values.items() if k in site.columns}, name=key)
+            insert = save
+        return Doc()
+
+
 def orders():
     return [tap.normalize_order(o) for o in json.loads(raw("orders_p1.json"))["data"]["sku_orders"]]
 
@@ -202,14 +247,83 @@ class ProductTests(unittest.TestCase):
         row = store.rows[T.PRODUCT_DT]["KCPROD-" + PID]
         self.assertEqual((row["creator_commission_pct"], row["partner_commission_pct"], row["max_price"]), (8.0, 7.0, 525000.0))
 
-    def test_sample_stock_is_stored_only_when_the_doctype_has_the_field(self):
-        product = {"open_collab_commission_pct": 10.0, "image_url": "https://img/1", "sample_quota": 0}
+    def test_optional_fields_are_stored_only_when_the_doctype_has_them(self):
+        product = {"open_collab_commission_pct": 10.0, "image_url": "https://img/1", "sample_quota": 0, "inventory": 0,
+                   "shop_name": "S" * 200, "category": "Baby formula"}
+        want = {"open_commission_pct": 10.0, "image_url": "https://img/1", "tiktok_sample_stock": 0, "tap_stock": 0,
+                "tap_shop_name": "S" * 140, "tap_category": "Baby formula"}
         store = T.TapStore()
-        for has, expected in ((True, {"open_commission_pct": 10.0, "image_url": "https://img/1", "tiktok_sample_stock": 0}), (False, {})):
-            meta = types.SimpleNamespace(has_field=lambda f, has=has: has)
-            with mock.patch.object(T, "frappe", types.SimpleNamespace(get_meta=lambda dt, meta=meta: meta)):
-                self.assertEqual(store.optional_product_fields(product), expected)
-                self.assertNotIn("tiktok_sample_stock", store.optional_product_fields(dict(product, sample_quota=None)))
+        with mock.patch.object(T, "frappe", Site(columns=want)):
+            self.assertEqual(store.optional_product_fields(product), want)
+            self.assertEqual(store.optional_product_fields(dict.fromkeys(product)), {})
+            self.assertEqual(store.optional_product_fields({"shop_name": "", "category": ""}), {})
+        with mock.patch.object(T, "frappe", Site(columns=[])):
+            self.assertEqual(store.optional_product_fields(product), {})
+
+    def pull(self, site, times=2):
+        with mock.patch.object(T, "frappe", site), mock.patch.object(sync, "frappe", site):
+            return [T.sync_products(client({(PROD, None): (200, "products.json")})[0], "CIPH", T.TapStore(), "KCP-1", CID)
+                    for _ in range(times)]
+
+    def test_shop_category_and_stock_from_the_programme_page(self):
+        site = Site(PRODUCT_COLUMNS + ("tap_shop_name", "tap_category", "tap_stock"))
+        first, again = self.pull(site)
+        row = next(r for r in site.rows.values() if r["tiktok_product_id"] == PID)
+        self.assertEqual((row["tap_shop_name"], row["tap_category"], row["tap_stock"]),
+                         ("Friso Store Vietnam", "Baby formula", 89))
+        self.assertEqual((again["updated"], again["unchanged"]), (0, first["inserted"]))
+
+    def test_products_sync_on_a_site_without_the_new_fields(self):
+        site = Site(PRODUCT_COLUMNS)
+        first, again = self.pull(site)
+        self.assertGreater(first["inserted"], 0)
+        self.assertEqual(again["unchanged"], first["inserted"])
+        self.assertNotIn("tap_stock", next(iter(site.rows.values())))
+
+
+class OrderNickTests(unittest.TestCase):
+    NAME = "KORD-576962796354307765-1729793769377925388"
+
+    def store_order(self, site, times=1, **order):
+        with mock.patch.object(T, "frappe", site), mock.patch.object(sync, "frappe", site):
+            for _ in range(times):
+                store, row = T.TapStore(), T.map_order(dict(orders()[0], **order))
+                store.prefetch(sync.ORDER_DT, [row["name"]])
+                stats = sync.upsert_order_rows([row], store, "2026-12-24 17:00:00", realm="TAP")
+        return stats, site.rows[self.NAME]
+
+    def test_order_of_an_unknown_koc_keeps_the_nick(self):
+        stats, row = self.store_order(Site(ORDER_COLUMNS + ("creator_username",)), times=2)
+        self.assertEqual((row["creator_username"], row.get("creator")), ("mebi.review", None))
+        self.assertEqual(stats, {"inserted": 0, "updated": 0, "unchanged": 1})
+
+    def test_order_with_a_koc_is_never_overwritten(self):
+        site = Site(ORDER_COLUMNS + ("creator_username",), creators={"mebi.review": "KOC-NEW"})
+        self.store_order(site)
+        site.rows[self.NAME].update(creator="KOC-BY-STAFF", creator_username="old.nick")
+        stats, row = self.store_order(site)
+        self.assertEqual((row["creator"], row["creator_username"], stats["unchanged"]), ("KOC-BY-STAFF", "old.nick", 1))
+
+    def test_an_order_stored_before_gets_only_its_nick(self):
+        site = Site(ORDER_COLUMNS + ("creator_username",))
+        self.store_order(site)
+        site.rows[self.NAME].update(creator="KOC-1", creator_username=None, winning_realm="TSP_SELLER",
+                                    sources_seen="TSP_SELLER, TAP", gross_gmv_amount=1.0)
+        before = dict(site.rows[self.NAME])
+        stats, row = self.store_order(site)
+        self.assertEqual((stats["updated"], row), (1, dict(before, creator_username="mebi.review")))
+
+    def test_order_without_a_nick_never_clears_the_stored_one(self):
+        site = Site(ORDER_COLUMNS + ("creator_username",))
+        self.store_order(site)
+        stats, row = self.store_order(site, creator_username=None)
+        self.assertEqual((row["creator_username"], stats["unchanged"]), ("mebi.review", 1))
+
+    def test_orders_sync_on_a_site_without_the_field(self):
+        site = Site(ORDER_COLUMNS, creators={"mebi.review": "KOC-1"})
+        stats, row = self.store_order(site, times=2)
+        self.assertEqual((row["creator"], stats["unchanged"]), ("KOC-1", 1))
+        self.assertNotIn("creator_username", row)
 
 
 class LinkTests(unittest.TestCase):

@@ -44,7 +44,7 @@ def refreshed_fields(payload, now_unix):
     """TikTok refresh answer -> new vault values. Raises ValueError with TikTok's message on failure."""
     tok = S.parse_token(payload, now_unix)
     return {"access_token": tok["access_token"], "refresh_token": tok["refresh_token"],
-            "access_expires_at": tok["access_expires_at"]}
+            "access_expires_at": tok["access_expires_at"], "refresh_expires_at": tok["refresh_expires_at"]}
 
 
 def refresh_one(name, app_key, app_secret, http_get=None):
@@ -59,6 +59,7 @@ def refresh_one(name, app_key, app_secret, http_get=None):
         doc.access_token_enc = new["access_token"]
         if new["refresh_token"]:
             doc.refresh_token_enc = new["refresh_token"]
+            doc.refresh_expires_at = S.refresh_date(new)
         doc.expires_at = S._fmt(new["access_expires_at"])
         doc.save(ignore_permissions=True)
         frappe.db.commit()

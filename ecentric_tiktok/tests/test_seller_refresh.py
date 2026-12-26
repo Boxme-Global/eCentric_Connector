@@ -112,6 +112,7 @@ class Cron(unittest.TestCase):
         self.assertEqual(R.refresh_seller_tokens(), ["7494936942468762519"])
         d = f.docs["TTV-7494936942468762519"]
         self.assertEqual((d.access_token_enc, d.refresh_token_enc, d.expires_at), ("new-access", "new-refresh", "2027-01-05 00:00:00"))
+        self.assertEqual(d.refresh_expires_at, "2027-01-05 00:00:00")
         self.assertTrue(d.saved)
         self.assertEqual(f.commits, 1)
         self.assertIn("refresh_token=old-refresh", self.calls[0])
@@ -142,6 +143,20 @@ class Cron(unittest.TestCase):
         self.use(f, answer(refresh=""))
         R.refresh_seller_tokens()
         self.assertFalse(hasattr(f.docs["TTV-7494936942468762519"], "refresh_token_enc"))
+        self.assertFalse(hasattr(f.docs["TTV-7494936942468762519"], "refresh_expires_at"))
+
+    def test_an_unreadable_refresh_date_never_loses_the_new_tokens(self):
+        def fmt(unix):
+            if unix == 1830000000:
+                raise ValueError("year is out of range")
+            return "2027-01-05 00:00:00"
+        S._fmt = fmt
+        f = FakeFrappe([row()])
+        self.use(f, answer())
+        self.assertEqual(R.refresh_seller_tokens(), ["7494936942468762519"])
+        d = f.docs["TTV-7494936942468762519"]
+        self.assertEqual((d.access_token_enc, d.refresh_token_enc, d.refresh_expires_at, d.saved),
+                         ("new-access", "new-refresh", None, True))
 
 
 if __name__ == "__main__":

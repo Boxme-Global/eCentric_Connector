@@ -189,15 +189,17 @@ class TapStore(sync.FrappeStore):
     ORDER_FIELDS = ("name", "winning_realm", "sources_seen", "settle_status", "ordered_qty", "returned_qty", "currency",
                     "tiktok_order_id", "tiktok_sku_id", "tiktok_product_id", "gross_gmv_amount", "settled_nmv_amount",
                     "creator_commission_amt", "partner_commission_amt", "order_created_at", "order_settled_at",
-                    "campaign", "creator", "content_type", "content_id")
+                    "campaign", "creator", "content_type", "content_id", "creator_username")
 
     def __init__(self):
         self._rows, self._links = {}, {}
 
     def prefetch(self, doctype, names):
         """One read per window instead of one per order."""
+        meta = frappe.get_meta(doctype)
+        fields = [f for f in self.ORDER_FIELDS if f not in sync.OPTIONAL_KEYS or meta.has_field(f)]
         self._rows = {r.name: r for i in range(0, len(names), 500) for r in frappe.get_all(
-            doctype, filters={"name": ["in", names[i:i + 500]]}, fields=list(self.ORDER_FIELDS), limit_page_length=0)}
+            doctype, filters={"name": ["in", names[i:i + 500]]}, fields=fields, limit_page_length=0)}
 
     def get(self, doctype, name):
         return self._rows.get(name)
@@ -218,7 +220,8 @@ class TapStore(sync.FrappeStore):
 
     def optional_product_fields(self, p):
         meta = frappe.get_meta(PRODUCT_DT)
-        return {f: p[src] for f, src in OPTIONAL_PRODUCT.items() if p.get(src) is not None and meta.has_field(f)}
+        out = {f: p[src] for f, src in OPTIONAL_PRODUCT.items() if p.get(src) not in (None, "") and meta.has_field(f)}
+        return {f: v[:140] if f in ("tap_shop_name", "tap_category") else v for f, v in out.items()}  # Data fields
 
     def get_cursor(self, key):
         raw = frappe.db.get_default(key)
@@ -231,9 +234,10 @@ class TapStore(sync.FrappeStore):
         frappe.db.commit()
 
 
-# filled only when the DocType has them: rate without a TAP link, product picture, free samples
+# filled only when the DocType has them: rate without a TAP link, product picture, free samples, shop, leaf category, stock
 OPTIONAL_PRODUCT = {"open_commission_pct": "open_collab_commission_pct", "image_url": "image_url",
-                    "tiktok_sample_stock": "sample_quota"}
+                    "tiktok_sample_stock": "sample_quota", "tap_shop_name": "shop_name", "tap_category": "category",
+                    "tap_stock": "inventory"}
 
 
 class TapNotConnected(Exception):

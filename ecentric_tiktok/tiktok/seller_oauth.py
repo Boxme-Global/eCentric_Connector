@@ -234,6 +234,14 @@ def _fmt(unix):
     return convert_utc_to_system_timezone(utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def refresh_date(tok):
+    """When the refresh token ends, or None. Never raises: a date must not stop the tokens from being saved."""
+    try:
+        return _fmt(tok.get("refresh_expires_at"))
+    except Exception:  # noqa: BLE001 - the date is only shown to staff
+        return None
+
+
 def save_seller_token(tok, app_key, app_secret, organization="", transport=None):
     """Read the shops of the new token, upsert TikTok Shop (owned by the brand) + one vault row per shop.
     A shop already owned by another brand is refused, never moved. Returns the shop ids."""
@@ -262,7 +270,8 @@ def save_seller_token(tok, app_key, app_secret, organization="", transport=None)
         doc = frappe.get_doc(VAULT, name) if name else frappe.new_doc(VAULT)
         doc.update({"tiktok_app": app, "token_realm": REALM, "ref_id": sid, "cipher_value": s["cipher"],
                     "access_token_enc": tok["access_token"], "refresh_token_enc": tok["refresh_token"],
-                    "granted_scopes": tok["scopes"], "expires_at": _fmt(tok["access_expires_at"])})
+                    "granted_scopes": tok["scopes"], "expires_at": _fmt(tok["access_expires_at"]),
+                    "refresh_expires_at": refresh_date(tok)})
         doc.save(ignore_permissions=True)
         saved.append(sid)
     return saved
@@ -280,7 +289,8 @@ def save_partner_token(tok, app_key, app_secret, transport=None):
     doc = frappe.get_doc(VAULT, name) if name else frappe.new_doc(VAULT)
     doc.update({"tiktok_app": app, "token_realm": PARTNER_REALM, "ref_id": PARTNER_REF, "cipher_value": cipher,
                 "access_token_enc": tok["access_token"], "refresh_token_enc": tok["refresh_token"],
-                "granted_scopes": tok["scopes"], "expires_at": _fmt(tok["access_expires_at"])})
+                "granted_scopes": tok["scopes"], "expires_at": _fmt(tok["access_expires_at"]),
+                "refresh_expires_at": refresh_date(tok)})
     doc.save(ignore_permissions=True)
     return [PARTNER_REF]
 

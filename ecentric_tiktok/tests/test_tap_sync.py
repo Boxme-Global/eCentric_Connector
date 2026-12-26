@@ -5,6 +5,7 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
 
 APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if APP_ROOT not in sys.path:
@@ -200,6 +201,15 @@ class ProductTests(unittest.TestCase):
         self.assertEqual(T.sync_products(c, "CIPH", store, "KCP-1", CID)["updated"], 1)
         row = store.rows[T.PRODUCT_DT]["KCPROD-" + PID]
         self.assertEqual((row["creator_commission_pct"], row["partner_commission_pct"], row["max_price"]), (8.0, 7.0, 525000.0))
+
+    def test_sample_stock_is_stored_only_when_the_doctype_has_the_field(self):
+        product = {"open_collab_commission_pct": 10.0, "image_url": "https://img/1", "sample_quota": 0}
+        store = T.TapStore()
+        for has, expected in ((True, {"open_commission_pct": 10.0, "image_url": "https://img/1", "tiktok_sample_stock": 0}), (False, {})):
+            meta = types.SimpleNamespace(has_field=lambda f, has=has: has)
+            with mock.patch.object(T, "frappe", types.SimpleNamespace(get_meta=lambda dt, meta=meta: meta)):
+                self.assertEqual(store.optional_product_fields(product), expected)
+                self.assertNotIn("tiktok_sample_stock", store.optional_product_fields(dict(product, sample_quota=None)))
 
 
 class LinkTests(unittest.TestCase):

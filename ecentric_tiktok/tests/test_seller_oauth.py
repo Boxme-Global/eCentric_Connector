@@ -241,12 +241,13 @@ class PartnerTests(unittest.TestCase):
             return 200, {}, json.dumps(body).encode()
         try:
             out = S.save_partner_token({"access_token": "AT", "refresh_token": "RT", "scopes": "x", "user_type": 3,
-                                        "access_expires_at": 5}, "k", "s",
+                                        "access_expires_at": 5, "refresh_expires_at": 9}, "k", "s",
                                        transport=transport)
         finally:
             S._app_name, S._fmt = orig
         self.assertEqual(out, ["VN"])
         self.assertEqual((docs[0]["token_realm"], docs[0]["ref_id"], docs[0]["cipher_value"]), ("TAP", "VN", "VN1"))
+        self.assertEqual((docs[0]["expires_at"], docs[0]["refresh_expires_at"]), ("5", "9"))
 
     def test_account_that_is_not_tap_gets_its_own_message(self):
         f = FakeFrappe({"code": "C", "state": "ec1.p"}, "code=C&state=ec1.p")

@@ -163,6 +163,7 @@ def normalize_product(p, campaign_id):
         "shop_name": p.get("shop_name"),
         "review_status": p.get("review_status"),
         "category": (p.get("category") or {}).get("name"),
+        "category_id": str((p.get("category") or {}).get("id") or ""),
         "lowest_price": _money(p.get("lowest_price")),
         "highest_price": _money(p.get("highest_price")),
         "currency": (p.get("lowest_price") or {}).get("currency") or "VND",

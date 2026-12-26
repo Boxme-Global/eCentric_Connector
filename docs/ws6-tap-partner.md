@@ -106,7 +106,7 @@ Skips while `mock_mode` is on or the TAP account is not connected. Uses the vaul
 - Orders match a KOC by TikTok nick and a campaign by TAP programme ID. The nick is kept in `creator_username` also when
   no KOC has it. A KOC or nick already on the order is never replaced.
 - A product that has a promotion link keeps the link and its rates; only prices and the total rate are refreshed.
-  Products are never deleted. Shop name, leaf category and stock are stored too.
+  Products are never deleted. Shop name, leaf category (name and id) and stock are stored too.
 - A field the site does not have yet is skipped, so the app and the DocTypes can be updated in any order.
 
 Methods for KOC Manager and System Manager: `programmes`, `sync_campaign(campaign)`,

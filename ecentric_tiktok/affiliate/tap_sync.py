@@ -237,7 +237,7 @@ class TapStore(sync.FrappeStore):
 # filled only when the DocType has them: rate without a TAP link, product picture, free samples, shop, leaf category, stock
 OPTIONAL_PRODUCT = {"open_commission_pct": "open_collab_commission_pct", "image_url": "image_url",
                     "tiktok_sample_stock": "sample_quota", "tap_shop_name": "shop_name", "tap_category": "category",
-                    "tap_stock": "inventory"}
+                    "tap_category_id": "category_id", "tap_stock": "inventory"}
 
 
 class TapNotConnected(Exception):

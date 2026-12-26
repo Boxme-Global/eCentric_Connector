@@ -249,14 +249,14 @@ class ProductTests(unittest.TestCase):
 
     def test_optional_fields_are_stored_only_when_the_doctype_has_them(self):
         product = {"open_collab_commission_pct": 10.0, "image_url": "https://img/1", "sample_quota": 0, "inventory": 0,
-                   "shop_name": "S" * 200, "category": "Baby formula"}
+                   "shop_name": "S" * 200, "category": "Baby formula", "category_id": "12222"}
         want = {"open_commission_pct": 10.0, "image_url": "https://img/1", "tiktok_sample_stock": 0, "tap_stock": 0,
-                "tap_shop_name": "S" * 140, "tap_category": "Baby formula"}
+                "tap_shop_name": "S" * 140, "tap_category": "Baby formula", "tap_category_id": "12222"}
         store = T.TapStore()
         with mock.patch.object(T, "frappe", Site(columns=want)):
             self.assertEqual(store.optional_product_fields(product), want)
             self.assertEqual(store.optional_product_fields(dict.fromkeys(product)), {})
-            self.assertEqual(store.optional_product_fields({"shop_name": "", "category": ""}), {})
+            self.assertEqual(store.optional_product_fields({"shop_name": "", "category": "", "category_id": ""}), {})
         with mock.patch.object(T, "frappe", Site(columns=[])):
             self.assertEqual(store.optional_product_fields(product), {})
 
@@ -266,11 +266,11 @@ class ProductTests(unittest.TestCase):
                     for _ in range(times)]
 
     def test_shop_category_and_stock_from_the_programme_page(self):
-        site = Site(PRODUCT_COLUMNS + ("tap_shop_name", "tap_category", "tap_stock"))
+        site = Site(PRODUCT_COLUMNS + ("tap_shop_name", "tap_category", "tap_category_id", "tap_stock"))
         first, again = self.pull(site)
         row = next(r for r in site.rows.values() if r["tiktok_product_id"] == PID)
-        self.assertEqual((row["tap_shop_name"], row["tap_category"], row["tap_stock"]),
-                         ("Friso Store Vietnam", "Baby formula", 89))
+        self.assertEqual((row["tap_shop_name"], row["tap_category"], row["tap_category_id"], row["tap_stock"]),
+                         ("Friso Store Vietnam", "Baby formula", "12222", 89))
         self.assertEqual((again["updated"], again["unchanged"]), (0, first["inserted"]))
 
     def test_products_sync_on_a_site_without_the_new_fields(self):

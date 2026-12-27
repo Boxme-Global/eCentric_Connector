@@ -89,6 +89,12 @@ fixtures. Frappe sync (DocTypes `KOC TAP Campaign`, `KOC TAP Campaign Product`, 
 | Live: `category_assets` returns ≥ 1 VN asset | one call with partner token, request_id saved |
 | JTBD: ops sees campaign list + product review status in ≤ 1 min | screen recording after Frappe sync PR |
 
+## Rates for the KOC portal (`tap_sync.programme_rates`, 0.3.48)
+
+`POST programme_rates(programme_id, page_token="")` reads up to 5 pages (250 approved products) live and stores nothing:
+`{"products": [{"id", "open_pct", "total_pct", "price_min", "price_max", "stock"}], "next": token or ""}`. Roles: KOC Portal Gateway, KOC Manager, System Manager.
+The portal walks one programme per call, so no request holds a worker for a whole programme.
+
 ## Sync into the CRM (`affiliate/tap_sync.py`, 0.3.38)
 
 Skips while `mock_mode` is on or the TAP account is not connected. Uses the vault token, never a pasted one.
@@ -116,3 +122,8 @@ The rate a link pays is `creator_commission_rate` in the request; TikTok answers
 is locked while its link is made, so two requests at once make one link.
 
 Not checked against a real TAP account yet: field names come from the API specification.
+
+## Stored by the nightly sync
+
+- Every TAP order keeps its programme id (`tap_campaign_id`, when the DocType has the field), also when no campaign holds that programme.
+- A product the programme no longer lists gets `tap_stock` 0 after a whole, non-empty read; the next listing fills the stock again.

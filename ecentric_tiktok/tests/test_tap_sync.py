@@ -49,6 +49,7 @@ class Store(sync.MemoryStore):
 
 
 ORDER_COLUMNS = ("tiktok_order_id", "tiktok_sku_id", "tiktok_product_id", "campaign", "creator", "content_type", "content_id",
+                 "tap_campaign_id",
                  "winning_realm", "sources_seen", "settle_status", "ordered_qty", "returned_qty", "currency", "gross_gmv_amount",
                  "settled_nmv_amount", "creator_commission_amt", "partner_commission_amt", "order_created_at", "order_settled_at")
 PRODUCT_COLUMNS = ("campaign", "tiktok_product_id", "product_name", "promotion_url", "min_price", "max_price",
@@ -290,6 +291,79 @@ class ProductTests(unittest.TestCase):
         self.assertNotIn("tap_stock", next(iter(site.rows.values())))
 
 
+class WithdrawnTests(unittest.TestCase):
+    """A product the programme no longer lists gets stock 0; a failed, empty or cut-off list changes nothing."""
+
+    def setUp(self):
+        self.store = Store()
+        T.sync_products(client({(PROD, None): (200, "products.json")})[0], "CIPH", self.store, "KCP-1", CID)
+        rows = self.store.rows[T.PRODUCT_DT]
+        rows["GONE"] = {"name": "GONE", "campaign": "KCP-1", "tiktok_product_id": "1", "tap_shop_name": "Shop", "tap_stock": 5,
+                        "promotion_url": "https://x"}
+        rows["PASTED"] = {"name": "PASTED", "campaign": "KCP-1", "tiktok_product_id": "2", "tap_stock": 5}
+
+    def stocks(self):
+        return [self.store.rows[T.PRODUCT_DT][n]["tap_stock"] for n in ("GONE", "PASTED")]
+
+    def sync(self):
+        return T.sync_products(client({(PROD, None): (200, "products.json")})[0], "CIPH", self.store, "KCP-1", CID)
+
+    def test_only_a_row_the_sync_saw_before(self):
+        self.assertEqual(self.sync()["withdrawn"], 1)
+        self.assertEqual((self.stocks(), self.store.rows[T.PRODUCT_DT]["GONE"]["promotion_url"]), ([0, 5], "https://x"))
+        self.assertEqual(self.sync()["withdrawn"], 0)
+
+    def test_an_empty_or_cut_off_list_hides_nothing(self):
+        with mock.patch.object(T.tap, "list_campaign_products", lambda *a, **k: []):
+            self.assertEqual(self.sync()["withdrawn"], 0)
+        with mock.patch.object(T, "PRODUCT_PAGES", 0):
+            self.assertEqual(self.sync()["withdrawn"], 0)
+        self.assertEqual(self.stocks(), [5, 5])
+
+
+class RateTests(unittest.TestCase):
+    """programme_rates: the live read the KOC portal walks a programme with."""
+
+    def ask(self, programme=CID, token="", roles=("KOC Portal Gateway",), mock_mode=0, pages=7):
+        asked = []
+
+        class Client:
+            def paginate(self, method, path, query=None, body=None, max_pages=50):
+                asked.append((method, path, dict(query)))
+                first = int((query or {}).get("page_token") or 0)
+                for n in range(first, min(first + max_pages, pages)):
+                    yield {"products": [{"id": str(n), "open_collaboration_commission_rate": 500, "total_commission_rate": 1000,
+                                         "lowest_price": {"amount": "9000", "currency": "VND"}, "highest_price": {"amount": "12000", "currency": "VND"}, "inventory": n}],
+                           "next_page_token": str(n + 1) if n + 1 < pages else ""}
+
+        def throw(message, kind=ValueError):
+            raise kind(message)
+
+        fake = types.SimpleNamespace(_=lambda s: s, throw=throw, PermissionError=PermissionError,
+                                     get_roles=lambda user: list(roles), session=types.SimpleNamespace(user="u"))
+        with mock.patch.multiple(T, frappe=fake, _mock=lambda: mock_mode == 1, _connected=lambda: (Client(), "CIPH")):
+            return T.programme_rates(programme, token), asked
+
+    def test_walks_a_programme_in_turns(self):
+        first, asked = self.ask()
+        self.assertEqual([p["id"] for p in first["products"]], ["0", "1", "2", "3", "4"])
+        self.assertEqual(first["products"][0], {"id": "0", "open_pct": 5.0, "total_pct": 10.0, "price_min": 9000.0, "price_max": 12000.0, "stock": 0})
+        self.assertEqual((first["next"], asked[0][0], asked[0][2]["review_status"]), ("5", "GET", "APPROVED"))
+        last, _ = self.ask(token=first["next"])
+        self.assertEqual(([p["id"] for p in last["products"]], last["next"]), (["5", "6"], ""))
+
+    def test_refuses_other_users_mock_mode_and_bad_ids(self):
+        with self.assertRaises(PermissionError):
+            self.ask(roles=("KOC User",))
+        with self.assertRaises(ValueError):
+            self.ask(mock_mode=1)
+        with self.assertRaises(ValueError):
+            self.ask(programme="1/../2")
+
+    def test_programme_without_products(self):
+        self.assertEqual(self.ask(pages=0)[0], {"products": [], "next": ""})
+
+
 class OrderNickTests(unittest.TestCase):
     NAME = "KORD-576962796354307765-1729793769377925388"
 
@@ -327,6 +401,16 @@ class OrderNickTests(unittest.TestCase):
         self.store_order(site)
         stats, row = self.store_order(site, creator_username=None)
         self.assertEqual((row["creator_username"], stats["unchanged"]), ("mebi.review", 1))
+
+    def test_the_programme_id_is_kept_also_without_a_campaign_and_under_seller_numbers(self):
+        site = Site(ORDER_COLUMNS + ("creator_username",))
+        _, row = self.store_order(site)
+        tap_id = orders()[0]["campaign_id"]
+        self.assertTrue(tap_id)
+        self.assertEqual((row["tap_campaign_id"], row.get("campaign")), (tap_id, None))
+        site.rows[self.NAME].update(tap_campaign_id=None, winning_realm="TSP_SELLER")
+        stats, row = self.store_order(site)
+        self.assertEqual((stats["updated"], row["tap_campaign_id"]), (1, tap_id))
 
     def test_orders_sync_on_a_site_without_the_field(self):
         site = Site(ORDER_COLUMNS, creators={"mebi.review": "KOC-1"})

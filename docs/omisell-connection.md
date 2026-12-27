@@ -1,7 +1,8 @@
 # Omisell connection (brand portal)
 
 A brand connects its own Omisell account from the brand portal (Settings → Connections). eCentric
-reads shops and products; it never writes to Omisell. This is unrelated to the shared TikTok app
+reads shops and products; it never writes to Omisell. A brand manager or owner connects,
+picks shops and syncs; only the company owner disconnects. This is unrelated to the shared TikTok app
 token, which Omisell does not expose.
 
 The path is the one OmiCare (Boxme-Global/omicare) uses: OAuth 2.1 on Omisell's MCP server, then

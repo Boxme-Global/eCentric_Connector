@@ -1,8 +1,11 @@
 """Brand portal API for the Omisell connection (whitelisted, scoped to the user's brand).
 
 Who may do what:
-- Brand Portal User with a User Permission on the CRM Organization: see, connect, pick shops,
-  sync and disconnect that organization's connection.
+- Brand Portal User with a User Permission on the CRM Organization: see that organization's
+  connection.
+- ... who also has Brand Portal Manager or Brand Portal Owner: connect, pick shops and sync.
+- ... who also has Brand Portal Owner: disconnect.
+  A site without the two level roles lets every brand user do all of the above, as before.
 - KOC Manager / KOC User / KOC Viewer / System Manager: see every connection, change nothing.
 Connection path (same as OmiCare): OAuth 2.1 on Omisell's MCP server (mcp.omisell.com) with
 PKCE and offline_access, then MCP tools. The OAuth client is registered once by a System Manager
@@ -28,6 +31,8 @@ from .client import AuthExpired, BusinessRequired, MockTransport, OmisellClient,
 DT = "Omisell Connection"
 INTERNAL = ("System Manager", "KOC Manager", "KOC User", "KOC Viewer")
 BRAND_ROLE = "Brand Portal User"
+MANAGER_ROLE = "Brand Portal Manager"
+OWNER_ROLE = "Brand Portal Owner"
 SETTINGS_URL = "/brand/settings?tab=connections"
 STATE_CACHE = "ecentric_tiktok:omisell_state:"
 PROVIDER = "omisell"
@@ -93,7 +98,7 @@ def _ctx():
     internal = bool(roles & set(INTERNAL))
     if not internal and not orgs:
         frappe.throw(_("No Brand Organization permission assigned."), frappe.PermissionError)
-    return {"user": user, "orgs": set(orgs), "internal": internal,
+    return {"user": user, "orgs": set(orgs), "internal": internal, "roles": roles,
             "brand": BRAND_ROLE in roles and bool(orgs)}
 
 
@@ -104,8 +109,19 @@ def _mock_orgs():
     return {str(x).strip() for x in v if str(x).strip()}
 
 
+def _has_level(ctx, levels):
+    """True when the caller has one of these level roles. The roles belong to the portal app; a site
+    that has not created them yet lets every brand user through, as before."""
+    return bool(ctx["roles"] & set(levels)) or not frappe.db.exists("Role", OWNER_ROLE)
+
+
 def _is_brand_admin(ctx, org):
-    return ctx["brand"] and org in ctx["orgs"]
+    """May connect and set up this organization's channels."""
+    return ctx["brand"] and org in ctx["orgs"] and _has_level(ctx, (MANAGER_ROLE, OWNER_ROLE))
+
+
+def _can_disconnect(ctx, org):
+    return _can_manage(ctx, org) and _has_level(ctx, (OWNER_ROLE,))
 
 
 def _is_ready():
@@ -121,7 +137,7 @@ def _can_manage(ctx, org):
 
 def _require_manage(ctx, org):
     if not _is_brand_admin(ctx, org):
-        frappe.throw(_("Only your brand's portal users can change this connection."), frappe.PermissionError)
+        frappe.throw(_("Only a brand manager or owner can change this connection."), frappe.PermissionError)
     if not _can_manage(ctx, org):
         frappe.throw(_("The Omisell connection is not open yet."), frappe.PermissionError)
 
@@ -203,7 +219,9 @@ def get_status(organization=None):
     return {
         "mock": is_mock(),
         "ready": _is_ready(),
-        "organizations": [{"name": o, "can_manage": _can_manage(ctx, o)} for o in sorted(set(orgs))],
+        "organizations": [{"name": o, "can_manage": _can_manage(ctx, o),
+                           "can_connect": ctx["internal"] or _is_brand_admin(ctx, o),
+                           "can_disconnect": _can_disconnect(ctx, o)} for o in sorted(set(orgs))],
         "connections": [_view(frappe.get_doc(DT, n)) for n in rows],
     }
 
@@ -397,6 +415,8 @@ def sync_now(connection):
 def disconnect(connection):
     ctx = _ctx()
     doc = _conn(connection, ctx, manage=True)
+    if not _can_disconnect(ctx, doc.organization):
+        frappe.throw(_("Only the company owner can disconnect a channel."), frappe.PermissionError)
     doc.update({"status": "Disconnected", "access_token": "", "refresh_token": "", "last_error": ""})
     doc.save(ignore_permissions=True)
     if frappe.get_meta("TikTok Shop").has_field("omisell_shop_id"):

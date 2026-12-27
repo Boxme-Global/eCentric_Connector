@@ -122,3 +122,8 @@ The rate a link pays is `creator_commission_rate` in the request; TikTok answers
 is locked while its link is made, so two requests at once make one link.
 
 Not checked against a real TAP account yet: field names come from the API specification.
+
+## Stored by the nightly sync
+
+- Every TAP order keeps its programme id (`tap_campaign_id`, when the DocType has the field), also when no campaign holds that programme.
+- A product the programme no longer lists gets `tap_stock` 0 after a whole, non-empty read; the next listing fills the stock again.

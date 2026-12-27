@@ -118,12 +118,15 @@ def _whitelist(fn):
     return frappe.whitelist(methods=["POST"])(fn) if frappe else fn
 
 
-def _brand_ctx(org):
-    """The caller must be a portal user of this brand, or internal Ops (who may connect for a brand)."""
+def _brand_ctx(org, connect=False):
+    """The caller must be a portal user of this brand, or internal Ops (who may connect for a brand).
+    connect=True also asks for the level that may connect channels."""
     from ecentric_tiktok.omisell import api as omi
     ctx = omi._ctx()
-    if not (omi._is_brand_admin(ctx, org) or ctx["internal"]):
+    if not (ctx["internal"] or (ctx["brand"] and org in ctx["orgs"])):
         frappe.throw(_("Only your brand's portal users can connect a TikTok shop."), frappe.PermissionError)
+    if connect and not (ctx["internal"] or omi._is_brand_admin(ctx, org)):
+        frappe.throw(_("Only a brand manager or owner can connect a TikTok shop."), frappe.PermissionError)
     if not frappe.db.exists("CRM Organization", org):
         frappe.throw(_("Brand not found."), frappe.DoesNotExistError)
     return ctx
@@ -132,7 +135,7 @@ def _brand_ctx(org):
 @_whitelist
 def start_seller_connect(organization):
     """A one-time seller authorization link (15 minutes) for this brand's shop; the callback saves it to this brand."""
-    ctx = _brand_ctx(organization)
+    ctx = _brand_ctx(organization, connect=True)
     nonce = secrets.token_hex(16)
     frappe.cache().set_value(CACHE_KEY + nonce, json.dumps({
         "user": ctx["user"], "org": organization, "back": "brand" if ctx["brand"] else "ops"}),

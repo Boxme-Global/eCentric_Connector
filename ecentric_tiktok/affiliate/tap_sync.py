@@ -38,6 +38,7 @@ RESCAN_BUDGET = 20 * 60
 RECENT_BUDGET = 15 * 60  # part of RESCAN_BUDGET: the older days always get the rest
 GATEWAY_ROLE = "KOC Portal Gateway"
 MAX_LINKS = 20  # per request: one TikTok call each
+PRODUCT_PAGES = 100  # pages of one programme's products
 NEW_KEY = "ecentric_tiktok_tap_orders_synced_to"
 RESCAN_KEY = "ecentric_tiktok_tap_orders_rescanned_to"  # the older days
 RECENT_KEY = "ecentric_tiktok_tap_orders_recent_rescanned_to"
@@ -167,9 +168,10 @@ def mcn_day(client, day, tz=sync.DEFAULT_TZ):
 # ---------- products ----------
 
 def sync_products(client, cipher, store, campaign, tap_campaign_id):
-    stats = {"inserted": 0, "updated": 0, "unchanged": 0}
+    stats = {"inserted": 0, "updated": 0, "unchanged": 0, "withdrawn": 0}
     have = store.products(campaign)
-    for p in tap.list_campaign_products(client, cipher, tap_campaign_id, review_status="APPROVED", max_pages=100):
+    listed = tap.list_campaign_products(client, cipher, tap_campaign_id, review_status="APPROVED", max_pages=PRODUCT_PAGES)
+    for p in listed:
         row = have.get(p["product_id"])
         values = dict(product_values(p, row), **store.optional_product_fields(p))
         if row is None:
@@ -180,6 +182,14 @@ def sync_products(client, cipher, store, campaign, tap_campaign_id):
         if diff:
             store.update(PRODUCT_DT, row["name"], diff)
         stats["updated" if diff else "unchanged"] += 1
+    # A product the programme no longer lists gets stock 0, which the portal hides; the next listing fills the stock again.
+    # Only after a whole list: an empty or cut-off one says nothing. Rows the sync never saw (no shop name) are left alone.
+    if listed and len(listed) < PRODUCT_PAGES * tap.PAGE_SIZE:
+        for pid in set(have) - {p["product_id"] for p in listed}:
+            row = have[pid]
+            if row.get("tap_shop_name") and row.get("tap_stock"):
+                store.update(PRODUCT_DT, row["name"], {"tap_stock": 0})
+                stats["withdrawn"] += 1
     store.commit()
     return stats
 
@@ -190,7 +200,7 @@ class TapStore(sync.FrappeStore):
     ORDER_FIELDS = ("name", "winning_realm", "sources_seen", "settle_status", "ordered_qty", "returned_qty", "currency",
                     "tiktok_order_id", "tiktok_sku_id", "tiktok_product_id", "gross_gmv_amount", "settled_nmv_amount",
                     "creator_commission_amt", "partner_commission_amt", "order_created_at", "order_settled_at",
-                    "campaign", "creator", "content_type", "content_id", "creator_username")
+                    "campaign", "creator", "content_type", "content_id", "creator_username", "tap_campaign_id")
 
     def __init__(self):
         self._rows, self._links = {}, {}

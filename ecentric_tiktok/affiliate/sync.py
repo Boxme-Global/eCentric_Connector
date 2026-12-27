@@ -42,7 +42,7 @@ SETTLE_MAP = {
     "INELIGIBLE": "Refunded Cancelled",
 }
 CONTENT_TYPES = ("SHOP", "VIDEO", "LIVE", "PRE_LIVE", "PROMOTION_PAGE", "LINKSHARE")
-OPTIONAL_FIELDS = {ORDER_DT: ("content_type", "content_id", "creator_username")}
+OPTIONAL_FIELDS = {ORDER_DT: ("content_type", "content_id", "creator_username", "tap_campaign_id")}
 OPTIONAL_KEYS = {k for fields in OPTIONAL_FIELDS.values() for k in fields}
 ORDER_PAGE_SIZE = 100
 SAMPLE_PAGE_SIZE = 50
@@ -314,6 +314,7 @@ class FrappeStore:
         nick = link.get("creator_username")
         out = {"creator": self._creator(nick), "creator_username": nick}  # the nick stays when no KOC has it
         if link.get("tap_campaign_id"):
+            out["tap_campaign_id"] = str(link["tap_campaign_id"])  # also for a programme no campaign holds
             out["campaign"] = frappe.db.get_value("KOC Campaign", {"tiktok_tap_campaign_id": link["tap_campaign_id"]}, "name")
         return {k: v for k, v in out.items() if v}
 

@@ -290,6 +290,48 @@ class ProductTests(unittest.TestCase):
         self.assertNotIn("tap_stock", next(iter(site.rows.values())))
 
 
+class RateTests(unittest.TestCase):
+    """programme_rates: the live read the KOC portal walks a programme with."""
+
+    def ask(self, programme=CID, token="", roles=("KOC Portal Gateway",), mock_mode=0, pages=7):
+        asked = []
+
+        class Client:
+            def paginate(self, method, path, query=None, body=None, max_pages=50):
+                asked.append((method, path, dict(query)))
+                first = int((query or {}).get("page_token") or 0)
+                for n in range(first, min(first + max_pages, pages)):
+                    yield {"products": [{"id": str(n), "open_collaboration_commission_rate": 500, "total_commission_rate": 1000}],
+                           "next_page_token": str(n + 1) if n + 1 < pages else ""}
+
+        def throw(message, kind=ValueError):
+            raise kind(message)
+
+        fake = types.SimpleNamespace(_=lambda s: s, throw=throw, PermissionError=PermissionError,
+                                     get_roles=lambda user: list(roles), session=types.SimpleNamespace(user="u"))
+        with mock.patch.multiple(T, frappe=fake, _mock=lambda: mock_mode == 1, _connected=lambda: (Client(), "CIPH")):
+            return T.programme_rates(programme, token), asked
+
+    def test_walks_a_programme_in_turns(self):
+        first, asked = self.ask()
+        self.assertEqual([p["id"] for p in first["products"]], ["0", "1", "2", "3", "4"])
+        self.assertEqual(first["products"][0], {"id": "0", "open_pct": 5.0, "total_pct": 10.0})
+        self.assertEqual((first["next"], asked[0][0], asked[0][2]["review_status"]), ("5", "GET", "APPROVED"))
+        last, _ = self.ask(token=first["next"])
+        self.assertEqual(([p["id"] for p in last["products"]], last["next"]), (["5", "6"], ""))
+
+    def test_refuses_other_users_mock_mode_and_bad_ids(self):
+        with self.assertRaises(PermissionError):
+            self.ask(roles=("KOC User",))
+        with self.assertRaises(ValueError):
+            self.ask(mock_mode=1)
+        with self.assertRaises(ValueError):
+            self.ask(programme="1/../2")
+
+    def test_programme_without_products(self):
+        self.assertEqual(self.ask(pages=0)[0], {"products": [], "next": ""})
+
+
 class OrderNickTests(unittest.TestCase):
     NAME = "KORD-576962796354307765-1729793769377925388"
 

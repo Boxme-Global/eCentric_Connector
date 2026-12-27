@@ -36,6 +36,7 @@ MAX_PAGES = 200  # of 50 orders, per window
 POLL_BUDGET = 8 * 60
 RESCAN_BUDGET = 20 * 60
 RECENT_BUDGET = 15 * 60  # part of RESCAN_BUDGET: the older days always get the rest
+GATEWAY_ROLE = "KOC Portal Gateway"
 MAX_LINKS = 20  # per request: one TikTok call each
 NEW_KEY = "ecentric_tiktok_tap_orders_synced_to"
 RESCAN_KEY = "ecentric_tiktok_tap_orders_rescanned_to"  # the older days
@@ -385,6 +386,23 @@ def programmes():
     except tap.PartnerTokenRequired:
         frappe.throw(frappe._("The connected account is not a TAP account. Connect the TAP account again."))
     return [dict(c, campaign=linked.get(c["campaign_id"], "")) for c in rows if c["status"] != "CLOSED"]
+
+
+@_post
+def programme_rates(programme_id, page_token=""):
+    """Rates of up to 250 approved products of one programme, read live and stored nowhere. For the KOC portal,
+    which shows a product only when its link pays more than the open rate. `next` is empty after the last page."""
+    from ecentric_tiktok.tiktok.seller_oauth import PARTNER_ROLES
+    if not (PARTNER_ROLES | {GATEWAY_ROLE}) & set(frappe.get_roles(frappe.session.user)):
+        frappe.throw(frappe._("You do not have permission to read TAP rates."), frappe.PermissionError)
+    if _mock():
+        frappe.throw(frappe._("Turn off mock mode to use the TAP account."))
+    if not str(programme_id or "").isdigit():
+        frappe.throw(frappe._("The programme ID must be a number."))
+    client, cipher = _connected()
+    rows, following = tap.product_pages(client, cipher, programme_id, str(page_token or ""))
+    return {"products": [{"id": p["product_id"], "open_pct": p["open_collab_commission_pct"],
+                          "total_pct": p["total_commission_pct"]} for p in rows], "next": following}
 
 
 @_post

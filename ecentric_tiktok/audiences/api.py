@@ -60,7 +60,6 @@ CREATOR_LIST_PUBLIC_COLS = [
 ]
 CREATOR_LIST_PERM1_COLS = [
     "suggested_rate", "min_rate", "max_rate", "avg_agreed_rate", "koc_self_quoted_rate",
-    "primary_contact_preview",
 ]
 CREATOR_PERM2_COLS = [
     "tap_partner_commission_est", "tap_partner_commission_actual",
@@ -370,8 +369,11 @@ def get_creator_detail(name):
     allow_perm1 = _has_creator_permlevel_1(user)
     allow_perm2 = _has_creator_permlevel_2(user)
     doc = frappe.get_doc("KOC Creator", name).as_dict()
+    # Contact values are read one KOC at a time through koc_am_get_creator_private, which checks who is asking.
+    for k in ["contacts", "zalo_personal_uid", "primary_contact_preview"]:
+        doc.pop(k, None)
     if not allow_perm1:
-        for k in CREATOR_LIST_PERM1_COLS + ["contacts", "zalo_personal_uid"]:
+        for k in CREATOR_LIST_PERM1_COLS:
             doc.pop(k, None)
     if not allow_perm2:
         for k in CREATOR_PERM2_COLS:

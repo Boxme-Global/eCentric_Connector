@@ -15,7 +15,7 @@ ALLOWED_OPERATORS = {
     "is_set", "is_not_set", "in_list", "not_in_list",
     "exists_shop", "exists_org", "sold_for_shop", "pinned_for_shop_no_sale",
     "sold_for_org", "sold_product", "in_campaign", "not_in_campaign",
-    "excluded_by_shop_blacklist",
+    "excluded_by_shop_blacklist", "sold_in_month",
 }
 
 ENTITY_TABLES = {
@@ -255,6 +255,17 @@ SEGMENT_FIELDS = {
         {
             "key": "is_key_vip", "label": "Key VIP KOC", "group": "crm",
             "value_type": "boolean", "column": "is_key_vip", "operators": BOOL_OPS,
+        },
+        {
+            "key": "am_priority_tier", "label": "Care Tier", "group": "crm",
+            "value_type": "enum", "column": "am_priority_tier", "operators": ENUM_OPS,
+            "options": ["S", "A", "B", "C", "R"],
+        },
+        # Orders net of cancelled and returned, in the TAP or MCN report of a month ("latest" or YYYY-MM)
+        {
+            "key": "sales_month", "label": "Has Orders In Month (TAP, MCN)", "group": "performance",
+            "value_type": "relation", "column": "name", "operators": ["sold_in_month"],
+            "options_doctype": "Sales Month",
         },
         {
             "key": "koc_owner", "label": "KOC Owner (BD)", "group": "crm",

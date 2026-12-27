@@ -36,6 +36,13 @@ def _coerce_condition_value(spec, op, value):
     if value is None or (isinstance(value, str) and not value.strip()):
         raise SegmentDefinitionError(f"Value required for field '{spec['key']}' with operator '{op}'.")
 
+    if op == "sold_in_month":
+        month = str(value).strip()
+        year_month = len(month) == 7 and month[4] == "-" and month[:4].isdigit() and month[5:].isdigit()
+        if month != "latest" and not year_month:
+            raise SegmentDefinitionError("Month must be 'latest' or YYYY-MM.")
+        return month
+
     if vtype == "boolean":
         if isinstance(value, bool):
             return 1 if value else 0
@@ -159,6 +166,17 @@ def _compile_condition_sql(spec, op, val, entity_type, alias="main"):
                 f"WHERE pcl.tiktok_product = %s AND COALESCE(pcl.tap_gmv, 0) > 0 AND pcl.creator = `{alias}`.name)"
             )
             return sql, [val]
+        if op == "sold_in_month":
+            month = (
+                "(SELECT MAX(lr.period_month) FROM `tabKOC TAP Monthly Rollup` lr "
+                "WHERE lr.grain_type = 'Creator' AND lr.total_gmv > 0)"
+            ) if val == "latest" else "%s"
+            sql = (
+                f"EXISTS (SELECT 1 FROM `tabKOC TAP Monthly Rollup` mr WHERE mr.creator = `{alias}`.name "
+                f"AND mr.grain_type IN ('Creator', 'MCN Creator') AND mr.period_month = {month} "
+                f"AND COALESCE(mr.total_gmv, 0) - COALESCE(mr.refund_gmv, 0) > 0)"
+            )
+            return sql, [] if val == "latest" else [val]
         if op in ("in_campaign", "not_in_campaign"):
             neg = "NOT " if op == "not_in_campaign" else ""
             sql = (

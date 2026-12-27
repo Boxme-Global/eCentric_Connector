@@ -201,7 +201,18 @@ def get_field_catalog(entity_type="KOC"):
         limit=200,
     ) if frappe.db.exists("DocType", "KOC Product") else []
 
+    months = frappe.get_all(
+        "KOC TAP Monthly Rollup",
+        filters={"grain_type": "Creator"},
+        fields=["period_month"],
+        group_by="period_month",
+        order_by="period_month desc",
+        limit=12,
+    ) if frappe.db.exists("DocType", "KOC TAP Monthly Rollup") else []
+
     catalog["lookups"] = {
+        "Sales Month": [{"name": "latest", "label": "Latest month"}] + [
+            {"name": m.get("period_month"), "label": m.get("period_month")} for m in months],
         "KOC Category": categories,
         "KOC Segment": lists,
         "TikTok Shop": shops,

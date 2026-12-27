@@ -89,6 +89,12 @@ fixtures. Frappe sync (DocTypes `KOC TAP Campaign`, `KOC TAP Campaign Product`, 
 | Live: `category_assets` returns ≥ 1 VN asset | one call with partner token, request_id saved |
 | JTBD: ops sees campaign list + product review status in ≤ 1 min | screen recording after Frappe sync PR |
 
+## Rates for the KOC portal (`tap_sync.programme_rates`, 0.3.47)
+
+`POST programme_rates(programme_id, page_token="")` reads up to 5 pages (250 approved products) live and stores nothing:
+`{"products": [{"id", "open_pct", "total_pct"}], "next": token or ""}`. Roles: KOC Portal Gateway, KOC Manager, System Manager.
+The portal walks one programme per call, so no request holds a worker for a whole programme.
+
 ## Sync into the CRM (`affiliate/tap_sync.py`, 0.3.38)
 
 Skips while `mock_mode` is on or the TAP account is not connected. Uses the vault token, never a pasted one.

@@ -188,6 +188,17 @@ def list_campaign_products(client, cipher, campaign_id, review_status=None, max_
             for p in page.get("products") or []]
 
 
+def product_pages(client, cipher, campaign_id, page_token="", pages=5):
+    """(approved products, token of the next page) of a few pages, for a caller that walks a large programme in turns."""
+    cid = _id(campaign_id)
+    query = {"category_asset_cipher": cipher, "page_size": PAGE_SIZE, "review_status": "APPROVED"}
+    if page_token:
+        query["page_token"] = page_token
+    read = _pages(client, "GET", PRODUCTS_PATH.format(campaign_id=cid), query, max_pages=pages)
+    rows = [normalize_product(p, cid) for page in read for p in page.get("products") or []]
+    return rows, (read[-1].get("next_page_token") or "") if read else ""
+
+
 # ---------- TAP orders ----------
 
 def normalize_order(o):

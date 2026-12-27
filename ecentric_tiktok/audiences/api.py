@@ -307,7 +307,7 @@ def list_creators(
     elif q_kind == "oecuid":
         clauses.append("main.creator_oecuid = %s")
         params.append(q_val)
-    elif q_kind == "email" and allow_perm1:
+    elif q_kind == "email" and admin_flag:
         clauses.append(
             "(main.primary_contact_preview LIKE %s OR EXISTS ("
             "SELECT 1 FROM `tabKOC Creator Contact` cc WHERE cc.parent = main.name AND LOWER(cc.value) LIKE %s))"

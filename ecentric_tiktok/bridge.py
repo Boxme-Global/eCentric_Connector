@@ -53,11 +53,14 @@ def routed(engine):
     return deco
 
 
-def call(engine, fn, args=None):
-    """New engine endpoints without a new Connector release: only functions the engine marks as endpoints."""
+def call(engine, endpoint, args=None):
+    """New engine endpoints without a new Connector release: only functions the engine marks as endpoints.
+
+    The request field cannot be named `fn`: Frappe calls this through `frappe.call(fn, **form)` and would get it twice.
+    """
     if engine not in ENGINES:
         frappe.throw("Unknown engine", frappe.PermissionError)
-    return run(engine, fn, frappe.parse_json(args) if args else {}, public_only=True)
+    return run(engine, endpoint, frappe.parse_json(args) if args else {}, public_only=True)
 
 
 if frappe:

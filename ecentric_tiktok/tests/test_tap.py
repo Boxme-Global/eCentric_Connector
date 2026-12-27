@@ -111,14 +111,6 @@ class TapTests(unittest.TestCase):
         self.assertEqual(t.calls[0]["query"]["status"], "ONGOING")
         self.assertEqual(t.calls[1]["query"]["page_token"], "p2")
 
-    def test_campaign_detail_rates_in_percent(self):
-        path = "/affiliate_partner/202405/campaigns/7360590375814268715"
-        c, _ = client({(path, None): (200, "campaign_detail.json")})
-        d = tap.get_campaign(c, "TTP_VNfixture0001", "7360590375814268715")
-        self.assertEqual(d["commission_rate_pct"], 10.0)
-        self.assertEqual(d["target_shops"], ["VNLCFIXT01"])
-        self.assertNotIn("contact_info", d)
-
     def test_products_review_status(self):
         c, t = client({(PROD, None): (200, "products.json")})
         rows = tap.list_campaign_products(c, "TTP_VNfixture0001", "7360590375814268715")
@@ -156,24 +148,6 @@ class TapTests(unittest.TestCase):
             tap.search_orders(c, "x", 0, 91 * 86400)
         self.assertEqual(t.calls, [])
 
-    def test_partner_client_uses_partner_token_and_no_shop_cipher(self):
-        env = {"TIKTOK_APP_KEY": "k", "TIKTOK_APP_SECRET": "s", "TIKTOK_PARTNER_ACCESS_TOKEN": "tap",
-               "TIKTOK_SANDBOX_ACCESS_TOKEN": "seller", "TIKTOK_SANDBOX_SHOP_CIPHER": "cipher"}
-        old = {k: os.environ.get(k) for k in env}
-        os.environ.update(env)
-        try:
-            c = tap.partner_client()
-            self.assertEqual(c._token, "tap")
-            self.assertIsNone(c.shop_cipher)
-            self.assertEqual(TikTokClient.from_env()._token, "seller")
-            self.assertEqual(TikTokClient.from_env().shop_cipher, "cipher")
-        finally:
-            for k, v in old.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-
     def test_mock_client_runs_full_flow_without_network(self):
         c = tap.MockClient(FIX)
         cipher = tap.vn_cipher(c)
@@ -181,7 +155,6 @@ class TapTests(unittest.TestCase):
         self.assertEqual(len(camps), 3)
         self.assertEqual(len(tap.list_campaign_products(c, cipher, camps[0]["campaign_id"])), 3)
         self.assertEqual(len(tap.search_orders(c, cipher)), 3)
-        self.assertEqual(tap.get_campaign(c, cipher, camps[0]["campaign_id"])["campaign_id"], "7360590375814268715")
         self.assertTrue(all(m in ("GET", "POST") for m, _ in c.calls))
 
 

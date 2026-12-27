@@ -14,8 +14,6 @@ PATH_CONFLICTS = "/affiliate_seller/202605/target_collaborations/conflicts/check
 PATH_CREATE = "/affiliate_seller/202508/target_collaborations"
 PATH_SEARCH = "/affiliate_seller/202508/target_collaborations/search"
 PATH_LINK = "/affiliate_seller/202509/target_collaboration/{id}/link"
-PATH_OUTREACH = "/affiliate_seller/202608/creator_outreach/records/query"
-
 MAX_OPEN_IDS = 50          # create 202508: creator_user_open_ids max length
 MAX_PRODUCTS = 100         # create 202508: products max length
 MIN_RATE_BPS = 100         # target_commission_rate in hundredths of a percent, minimum 1%
@@ -275,18 +273,3 @@ def deal_offer_rows(plan, result):
         "tiktok_invite_link": r["link"],
         "tiktok_invite_key": r["batch_key"],
     } for r in result["rows"] if r["status"] == ST_INVITED]
-
-
-def outreach_records(client, page_size=50, max_pages=4):
-    """Read-only. Weekly creator outreach records (connect_list) of the shop, for cross-checking invitations."""
-    page_size = max(2, min(50, int(page_size)))
-    rows, total = [], None
-    for page in range(1, max_pages + 1):
-        data = client.request("POST", PATH_OUTREACH, body={"page_index": page, "page_size": page_size})
-        inner = data.get("data") or data
-        batch = inner.get("connect_list") or []
-        total = inner.get("total", total)
-        rows.extend(batch)
-        if not batch or (total is not None and len(rows) >= total):
-            break
-    return {"records": rows, "total": total if total is not None else len(rows)}

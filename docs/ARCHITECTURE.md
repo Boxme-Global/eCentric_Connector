@@ -4,8 +4,9 @@ Tài liệu mô tả app làm gì, chạy thế nào và dữ liệu đi đâu. 
 lấy từ code trong repo này. Cấu hình bí mật chỉ ghi **tên khoá**, không ghi giá trị.
 
 - Vận hành, deploy, rollback, quy tắc cứng: [`HANDOVER.md`](HANDOVER.md)
-- Spec chi tiết từng phần: `ws0` (client), `ws1` (tìm creator), `ws2` (lời mời, đợt gửi đa kênh),
-  `ws3` (IM), `ws4` (đồng bộ mẫu/đơn), `ws6` (TAP)
+- Kết nối Omisell của brand: [`omisell-connection.md`](omisell-connection.md). Spec `ws0` đến `ws8` lúc mới xây nằm trong lịch sử git (trước v0.3.50).
+- `outreach/`, `messaging/`, `audiences/` đang chạy từ Server Script của CRM (`bridge.py`, `kernel.py`): sửa ở repo CRM `src/engines/`.
+  Bản trong repo này chỉ chạy khi script đó bị tắt.
 
 ## Mục lục
 
@@ -43,7 +44,7 @@ flowchart TB
         BRAND["Brand (chỉ đề xuất, xem báo cáo)"]
     end
     subgraph Site["Site Frappe 16"]
-        UI["Trang Ops + Desk Pages"]
+        UI["Trang Ops"]
         DT[("DocType KOC / TikTok")]
         subgraph APP["ecentric_tiktok"]
             API["API whitelisted"]
@@ -80,16 +81,15 @@ Mỗi module có hàm pure + một `FrappeStore`/endpoint mỏng.
 
 | Thư mục | Vai trò | File chính |
 | --- | --- | --- |
-| `tiktok/` | Hạ tầng TikTok | `client.py` (ký request, giãn cách, cool-down sau 429, chặn ghi), `gateway.py` (ký HMAC, quy đổi basis point, khử trùng đơn 4 nguồn), `webhook.py`, `token_vault.py` (làm mới token, **tắt mặc định**), `status_api.py` |
-| `affiliate/` | Nghiệp vụ TikTok Shop | `creators.py` (WS1 tìm creator), `collab.py` (WS2 lời mời hợp tác), `im.py` (WS3 tin nhắn), `sync.py` (WS4 mẫu + đơn), `tap.py` (WS6 đọc dữ liệu TAP) |
+| `tiktok/` | Hạ tầng TikTok | `client.py` (ký request, giãn cách, cool-down sau 429, chặn ghi), `gateway.py` (ký HMAC), `webhook.py`, `seller_oauth.py` (brand và tài khoản TAP tự uỷ quyền), `seller_refresh.py` (làm mới token eCentric tự nhận), `token_vault.py`, `status_api.py` |
+| `affiliate/` | Nghiệp vụ TikTok Shop | `creators.py` (WS1 tìm creator), `collab.py` (WS2 lời mời hợp tác), `im.py` (WS3 tin nhắn), `sync.py` (WS4 mẫu + đơn), `tap.py` (WS6 gọi API TAP), `tap_sync.py` (đơn, sản phẩm, link TAP), `seller.py` (token theo shop) |
 | `outreach/` | Đợt gửi đa kênh | `plan.py` (pure: chọn kênh, chọn mẫu tin, loại trừ), `api.py` (endpoint), `dispatch.py` (gửi job), `report.py` (phễu) |
 | `adapters/` | Kênh gửi | `zns.py`, `zalo_token.py`, `tiktok_im.py` |
 | `audiences/` | Nhóm KOC + AI | `registry.py` (danh mục field), `compiler.py` (điều kiện → SQL có tham số), `scorer.py` (điểm 6 trục), `api.py`, `ai.py` (AI có hạn mức), `planner*.py` + `forecast.py` (AI gợi ý KOC + dự báo), `calibration.py`, `tasks.py` (hook DocType, quyền) |
 | `messaging/` | Tin nhắn hành trình | `lifecycle.py`, `lifecycle_api.py`, `sla.py` (nhắc hạn đăng video) |
-| `koc_ops/` | Báo cáo + Desk | `region_aggregator.py` (doanh số theo tỉnh), 5 Desk Page |
-| `utils/` | Tiện ích | `cost_guard.py` (chặn lộ chi phí cho Brand) |
-
-**Desk Pages:** `koc-creator-hub`, `koc-deal-desk`, `koc-sample-pipeline`, `koc-video-monitor`, `koc-analytics`.
+| `koc_ops/` | Báo cáo | `region_aggregator.py` (doanh số theo tỉnh) |
+| `omisell/` | Kết nối Omisell | `connect.py`, `client.py`, `api.py` |
+| gốc | Chạy logic từ CRM | `bridge.py`, `kernel*.py`, `ai_client.py` |
 
 ### 2.1 TikTokClient
 
@@ -481,6 +481,10 @@ Gọi qua `POST /api/method/ecentric_tiktok.<module>.<hàm>`. Mọi endpoint ki�
 | `audiences.api` | `ai_define_segment`, `ai_analyze_audience`, `smart_match_campaign`, `get_ai_status`, `test_ai_provider_connection` | AI cho nhóm KOC | Theo vai trò + hạn mức |
 | `audiences.api` | `koc_plan_access/start/status/more/recount/add_audience/segment_detail/save` | AI gợi ý KOC | Quyền tạo `KOC Segment` |
 | `tiktok.status_api` | `api_rate_status` | Giãn cách đang áp dụng + số lần 429 hôm nay | Đọc `KOC Settings` |
+| `affiliate.tap_sync` | `programmes`, `programme_rates`, `sync_campaign`, `generate_links`, `last_run` | Chương trình, mức hoa hồng, sản phẩm và link TAP | Quản lý tài khoản TAP |
+| `tiktok.seller_oauth` | `start_seller_connect`, `seller_status`, `start_partner_connect`, `partner_status`, `disconnect_partner` | Uỷ quyền shop và tài khoản TAP | Brand / quản lý |
+| `omisell.api` | `start_connect`, `get_status`, `save_shops`, `sync_now`, `disconnect` | Kết nối Omisell của brand | Brand của mình |
+| `bridge` | `call` (`engine`, `endpoint`, `args`) | Gọi hàm mới trong engine CRM mà không cần bản app mới | Từng hàm tự kiểm quyền |
 | `tiktok.webhook` | `receive_tiktok_webhook` | Nhận webhook chuyển tiếp | Guest, xác thực bằng chữ ký |
 
 ## 7. Tác vụ nền và lịch chạy
@@ -491,6 +495,10 @@ Nguồn: `ecentric_tiktok/hooks.py`. Giờ theo múi giờ site.
 | --- | --- | --- |
 | `*/30 * * * *` | `affiliate.sync.poll` | Đơn affiliate + mẫu đang mở |
 | `*/5 * * * *` | `outreach.dispatch.dispatch_waiting` | Gửi job Zalo OA / ZNS / TikTok trong khung giờ |
+| `20 3 * * *` | `tiktok.seller_refresh.refresh_seller_tokens` | Làm mới token shop và TAP eCentric tự nhận, khi còn dưới 2 ngày |
+| `10 */6 * * *` | `adapters.zalo_token.refresh_oa_token` | Làm mới token Zalo OA |
+| `*/30 * * * *` | `omisell.api.sync_all` | Shop và số sản phẩm Omisell |
+| `*/5 * * * *` | `messaging.lifecycle.emit_lifecycle_events` | Tin theo bước của KOC trong chiến dịch |
 | `30 3 * * *` | `affiliate.sync.poll_deep` | Quét lại 60 ngày |
 | `15,45 * * * *` | `affiliate.tap_sync.poll` | Đơn TAP mới (bỏ qua khi chưa nối TAP) |
 | `50 4 * * *` | `affiliate.tap_sync.rescan` | Sản phẩm TAP, quét lại đơn TAP: 14 ngày gần nhất, rồi ngày 15-60 bằng thời gian còn lại |
@@ -531,12 +539,12 @@ Công tắc trong `KOC Settings`:
 | --- | --- |
 | Gửi nhầm khi đang thử | `mock_mode = 1` mặc định; job thành `Skipped`, không có "Sent" giả |
 | Gọi ghi ngoài ý muốn | Client chặn ghi trừ khi `allow_write=True` |
-| Làm hỏng token dùng chung | Không lịch làm mới; `token_vault` từ chối nếu chưa bật cờ |
+| Làm hỏng token dùng chung | Chỉ làm mới token eCentric tự nhận qua `/tiktok-callback`; token do Omisell giữ thì không |
 | Vượt hạn mức API dùng chung | Giãn cách + cool-down chung sau 429, không lặp khi bị 429 |
 | KOC nhận tin trùng | Claim job bằng UPDATE có điều kiện; `Unknown` không gửi lại; `request_id` chống bấm 2 lần; `plan_key` buộc xem lại nếu danh sách đổi |
 | Lời mời TikTok trùng | Kiểm xung đột trước, sổ cái theo `tiktok_invite_key` |
 | Webhook giả / lặp | Kiểm chữ ký HMAC, giới hạn 256 KB, dedupe SET NX 7 ngày |
-| Lộ chi phí / PII cho Brand | `cost_guard.assert_no_brand_cost_leak`, xuất Excel qua `sanitize_for_brand` |
+| Lộ chi phí / PII cho Brand | Server Script của CRM chỉ trả các trường Brand được xem; app này không có màn nào cho Brand xem số tiền |
 | Lộ dữ liệu cho AI | Brief được làm sạch, không gửi định danh KOC; hạn mức chi theo ngày/người/site, có kill switch |
 | Truy vấn SQL động | `audiences.compiler` sinh điều kiện có tham số từ danh mục field cho phép |
 | Brand tự gửi tin | Endpoint đợt gửi yêu cầu quyền ghi `KOC Broadcast Campaign` (chỉ Ops) |

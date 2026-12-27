@@ -216,14 +216,5 @@ class JtbdTests(unittest.TestCase):
         self.assertEqual(t2.calls, [])               # nothing left to check or create
 
 
-class OutreachTests(unittest.TestCase):
-    def test_outreach_records(self):
-        c, t = client([fx("collab_outreach.json")])
-        out = collab.outreach_records(c, page_size=50)
-        self.assertEqual(out["total"], 2)
-        self.assertEqual([r["creator_open_id"] for r in out["records"]], ["oid-001", "oid-002"])
-        self.assertEqual(t.calls[0][2], {"page_index": 1, "page_size": 50})
-
-
 if __name__ == "__main__":
     unittest.main()

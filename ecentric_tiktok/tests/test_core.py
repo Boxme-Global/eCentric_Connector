@@ -6,20 +6,9 @@ APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
-from ecentric_tiktok.tiktok.gateway import (  # noqa: E402
-    deduplicate_order_items,
-    from_basis_points,
-    probe_app_scopes,
-    sign_request,
-    to_basis_points,
-)
+from ecentric_tiktok.tiktok.gateway import sign_request  # noqa: E402
 from ecentric_tiktok.tiktok.token_vault import RefreshDisabled, refresh_vault_token  # noqa: E402
 from ecentric_tiktok.tiktok.webhook import verify_webhook_signature  # noqa: E402
-from ecentric_tiktok.utils.cost_guard import (  # noqa: E402
-    FORBIDDEN_BRAND_FIELDS,
-    assert_no_brand_cost_leak,
-    sanitize_for_brand,
-)
 from ecentric_tiktok.koc_ops.region_aggregator import (  # noqa: E402
     aggregate_creator_region_metrics,
     normalize_vn_province,
@@ -79,51 +68,7 @@ class EcentricTikTokCoreTests(unittest.TestCase):
         self.assertTrue(verify_webhook_signature("app_k1", '{"event":1}', sig, "wh_sec"))
         self.assertFalse(verify_webhook_signature("app_k1", '{"event":2}', sig, "wh_sec"))
 
-    def test_cost_guard_blocks_and_sanitizes(self):
-        dirty = {
-            "campaign": "C1",
-            "agreed_cast_fee": 2000000,
-            "nested": {"cpv_internal": 15, "views_count": 10000},
-            "rows": [{"suggested_rate": 1500000, "public_url": "https://tiktok.com/@a/1"}],
-        }
-        with self.assertRaises(ValueError):
-            assert_no_brand_cost_leak(dirty)
-        cleaned = sanitize_for_brand(dirty)
-        self.assertEqual(assert_no_brand_cost_leak(cleaned), {
-            "campaign": "C1",
-            "nested": {"views_count": 10000},
-            "rows": [{"public_url": "https://tiktok.com/@a/1"}],
-        })
-        self.assertIn("contacts", FORBIDDEN_BRAND_FIELDS)
-
-    def test_4_source_nmv_deduplication(self):
-        raw = [
-            {"tiktok_order_id": "O1", "tiktok_sku_id": "S1", "source_realm": "CREATOR",
-             "settle_status": "Settled", "ordered_qty": 2, "returned_qty": 0, "gross_gmv_amount": 500000},
-            {"tiktok_order_id": "O1", "tiktok_sku_id": "S1", "source_realm": "MCN",
-             "settle_status": "Settled", "ordered_qty": 2, "returned_qty": 0, "gross_gmv_amount": 500000},
-            {"tiktok_order_id": "O1", "tiktok_sku_id": "S1", "source_realm": "TSP_SELLER",
-             "settle_status": "Settled", "ordered_qty": 2, "returned_qty": 0, "gross_gmv_amount": 500000},
-            {"tiktok_order_id": "O2", "tiktok_sku_id": "S2", "source_realm": "TAP",
-             "settle_status": "Refunded Cancelled", "ordered_qty": 1, "returned_qty": 1, "gross_gmv_amount": 300000},
-        ]
-        deduped = deduplicate_order_items(raw)
-        self.assertEqual(len(deduped), 2)
-        self.assertEqual(deduped[0]["winning_realm"], "TSP_SELLER")
-        self.assertEqual(deduped[0]["sources_seen"], "TSP_SELLER, MCN, CREATOR")
-        self.assertEqual(deduped[0]["settled_nmv_amount"], 500000)
-        self.assertEqual(deduped[1]["winning_realm"], "TAP")
-        self.assertEqual(deduped[1]["settled_nmv_amount"], 0)
-
-    def test_probe_app_scopes_fallback(self):
-        res = probe_app_scopes('{"order_sync": true, "affiliate_tap": true, "video_precheck": false}')
-        self.assertTrue(res["capabilities"]["order_sync"])
-        self.assertFalse(res["capabilities"]["video_precheck"])
-        self.assertTrue(any(f["scope"] == "video_precheck" for f in res["fallbacks"]))
-
-    def test_basis_points_and_token_vault_lock(self):
-        self.assertEqual(to_basis_points(15.5), 1550)
-        self.assertEqual(from_basis_points(1550), 15.5)
+    def test_token_vault_lock(self):
 
         cache = FakeCache()
         vault = FakeVaultDoc()
@@ -176,35 +121,6 @@ class EcentricTikTokCoreTests(unittest.TestCase):
         ], province_catalog=catalog, source="AI Inferred", existing_rows=existing, today_str="2026-12-16")
         self.assertEqual(agg_ai["CR1"][0]["source"], "Order Attribution")
         self.assertEqual(agg_ai["CR1"][0]["sales_share_pct"], 90.0)
-
-    def test_cost_guard_blocks_tap_and_creator_commissions(self):
-        for field in (
-            "tap_partner_commission_est",
-            "tap_partner_commission_actual",
-            "partner_commission_est",
-            "partner_commission_actual",
-            "tap_creator_commission_est",
-            "tap_creator_commission_actual",
-            "creator_commission_est",
-            "creator_commission_actual",
-        ):
-            self.assertIn(field, FORBIDDEN_BRAND_FIELDS)
-        payload = {
-            "creator_handle": "@abc",
-            "tap_gmv": 10000000,
-            "tap_partner_commission_est": 150000,
-            "tap_creator_commission_est": 800000,
-            "nested": [{"partner_commission_actual": 50000, "tap_orders": 12}],
-        }
-        cleaned = sanitize_for_brand(payload)
-        self.assertNotIn("tap_partner_commission_est", cleaned)
-        self.assertNotIn("tap_creator_commission_est", cleaned)
-        self.assertNotIn("partner_commission_actual", cleaned["nested"][0])
-        self.assertEqual(cleaned["tap_gmv"], 10000000)
-        self.assertEqual(cleaned["nested"][0]["tap_orders"], 12)
-        with self.assertRaises(Exception):
-            assert_no_brand_cost_leak({"tap_creator_commission_actual": 100})
-
 
 if __name__ == "__main__":
     unittest.main()

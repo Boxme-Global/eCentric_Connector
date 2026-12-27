@@ -115,6 +115,10 @@ class KernelTests(unittest.TestCase):
             bridge.call("outreach", "x", {"a": 1})
         run.assert_called_once_with("outreach", "x", {"a": 1}, public_only=True)
 
+    def test_call_can_be_reached_through_a_request(self):
+        """frappe.call(fn, *args, **form): a parameter named fn makes every request fail."""
+        self.assertEqual(list(inspect.signature(bridge.call).parameters), ["engine", "endpoint", "args"])
+
     def test_routed_functions_have_plain_parameters(self):
         for info in pkgutil.walk_packages(ecentric_tiktok.__path__, "ecentric_tiktok."):
             if ".tests" in info.name or ".patches" in info.name:

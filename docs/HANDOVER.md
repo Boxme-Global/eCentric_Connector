@@ -1,7 +1,7 @@
 # Handover: `ecentric_tiktok` (eCentric Connector)
 
 Read this first if you take over the app. It covers config, deploy, rollback and the rules that must
-not be broken. Architecture, workflows, sequence diagrams and ERD: [`ARCHITECTURE.md`](ARCHITECTURE.md). Specs for each feature are in `docs/ws*.md`.
+not be broken. Architecture, workflows, sequence diagrams and ERD: [`ARCHITECTURE.md`](ARCHITECTURE.md). The first specs (`docs/ws*.md`) are in the git history before v0.3.50.
 
 ## 1. What runs where
 
@@ -17,7 +17,9 @@ Main modules:
 | --- | --- |
 | `tiktok/client.py` | Signed OpenAPI client. Read-only unless built with `allow_write=True`; spacing between calls and a shared cool-down after a 429 |
 | `affiliate/creators.py` | Creator marketplace search, detail, save shortlist to a KOC list (Ops only) |
-| `affiliate/collab.py` | Target collaboration invites, conflict check (no whitelisted API yet) |
+| `affiliate/collab.py` | Target collaboration invites, conflict check (called by the outreach engine) |
+| `affiliate/tap.py`, `affiliate/tap_sync.py` | TAP account: programmes, rates, products, links, orders |
+| `omisell/` | Brand connects its own Omisell account |
 | `affiliate/im.py` | Affiliate IM: conversations, messages, send |
 | `affiliate/sync.py` | Sample applications + affiliate orders of every connected shop (`poll` every 30 min, `poll_deep` daily 03:30) |
 | `outreach/` | Multi-channel outreach waves: plan, start, report (Ops only) |
@@ -29,7 +31,8 @@ Main modules:
 **Engines.** Functions marked `@routed("<engine>")` run in the Server Script `koc_engine_<engine>` when that script is
 enabled, otherwise the code in this repo runs. Rollback = tick Disabled on the script. While both copies exist, a fix to
 routed code goes into both. An engine reaches this app only through `APP_EXPORTS` in `kernel.py`: never add a function
-that returns a token, key or site config there.
+that returns a token, key or site config there. A new engine endpoint needs no release: POST `ecentric_tiktok.bridge.call`
+with `engine`, `endpoint` (up to v0.3.49 the field was `fn`, which Frappe refuses in a request) and `args`.
 
 ## 2. Configuration (site config, never in code or git)
 

@@ -390,7 +390,7 @@ def programmes():
 
 @_post
 def programme_rates(programme_id, page_token=""):
-    """Rates of up to 250 approved products of one programme, read live and stored nowhere. For the KOC portal,
+    """Rates, prices and stock of up to 250 approved products of one programme, read live and stored nowhere. For the KOC portal,
     which shows a product only when its link pays more than the open rate. `next` is empty after the last page."""
     from ecentric_tiktok.tiktok.seller_oauth import PARTNER_ROLES
     if not (PARTNER_ROLES | {GATEWAY_ROLE}) & set(frappe.get_roles(frappe.session.user)):
@@ -402,7 +402,8 @@ def programme_rates(programme_id, page_token=""):
     client, cipher = _connected()
     rows, following = tap.product_pages(client, cipher, programme_id, str(page_token or ""))
     return {"products": [{"id": p["product_id"], "open_pct": p["open_collab_commission_pct"],
-                          "total_pct": p["total_commission_pct"]} for p in rows], "next": following}
+                          "total_pct": p["total_commission_pct"], "price_min": p["lowest_price"],
+                          "price_max": p["highest_price"], "stock": p["inventory"]} for p in rows], "next": following}
 
 
 @_post

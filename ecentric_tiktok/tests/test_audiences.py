@@ -462,6 +462,24 @@ class AudiencesTests(unittest.TestCase):
         self.assertIn("`tabKOC Product Creator Link`", where_sql)
         self.assertEqual(params, ["SHOP-1", "SHOP-2", "ORG-1", "PROD-1"])
 
+        # Has orders in a month (TAP, MCN) and the care tier (plan C5)
+        where_sql, params = compile_segment_where({"schema": "v2", "entity_type": "KOC", "groups": [
+            {"conditions": [{"field": "sales_month", "op": "sold_in_month", "value": "latest"}]},
+            {"conditions": [{"field": "am_priority_tier", "op": "in", "value": ["S", "A"]}]},
+        ]}, entity_type="KOC")
+        self.assertIn("SELECT MAX(lr.period_month)", where_sql)
+        self.assertIn("'MCN Creator'", where_sql)
+        self.assertIn("`main`.`am_priority_tier` IN (%s, %s)", where_sql)
+        self.assertEqual(params, ["S", "A"])
+        month = {"field": "sales_month", "op": "sold_in_month", "value": "2026-12"}
+        where_sql, params = compile_segment_where(
+            {"schema": "v2", "entity_type": "KOC", "groups": [{"conditions": [month]}]}, entity_type="KOC")
+        self.assertIn("mr.period_month = %s", where_sql)
+        self.assertEqual(params, ["2026-12"])
+        with self.assertRaises(Exception):
+            compile_segment_where({"schema": "v2", "entity_type": "KOC", "groups": [
+                {"conditions": [dict(month, value="2026-12' OR 1=1")]}]}, entity_type="KOC")
+
         # 2. KOC Finance (permlevel=2 on KOC Creator) allowed while KOC Viewer denied
         with mock.patch.object(frappe_stub, "get_roles", return_value=["KOC Finance"]):
             self.assertTrue(_has_creator_permlevel_2("fin@ec.vn"))

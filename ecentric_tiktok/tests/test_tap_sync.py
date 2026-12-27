@@ -301,7 +301,8 @@ class RateTests(unittest.TestCase):
                 asked.append((method, path, dict(query)))
                 first = int((query or {}).get("page_token") or 0)
                 for n in range(first, min(first + max_pages, pages)):
-                    yield {"products": [{"id": str(n), "open_collaboration_commission_rate": 500, "total_commission_rate": 1000}],
+                    yield {"products": [{"id": str(n), "open_collaboration_commission_rate": 500, "total_commission_rate": 1000,
+                                         "lowest_price": {"amount": "9000", "currency": "VND"}, "highest_price": {"amount": "12000", "currency": "VND"}, "inventory": n}],
                            "next_page_token": str(n + 1) if n + 1 < pages else ""}
 
         def throw(message, kind=ValueError):
@@ -315,7 +316,7 @@ class RateTests(unittest.TestCase):
     def test_walks_a_programme_in_turns(self):
         first, asked = self.ask()
         self.assertEqual([p["id"] for p in first["products"]], ["0", "1", "2", "3", "4"])
-        self.assertEqual(first["products"][0], {"id": "0", "open_pct": 5.0, "total_pct": 10.0})
+        self.assertEqual(first["products"][0], {"id": "0", "open_pct": 5.0, "total_pct": 10.0, "price_min": 9000.0, "price_max": 12000.0, "stock": 0})
         self.assertEqual((first["next"], asked[0][0], asked[0][2]["review_status"]), ("5", "GET", "APPROVED"))
         last, _ = self.ask(token=first["next"])
         self.assertEqual(([p["id"] for p in last["products"]], last["next"]), (["5", "6"], ""))

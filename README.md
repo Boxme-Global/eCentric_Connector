@@ -29,9 +29,9 @@ flowchart LR
 
 ## Nguyên tắc an toàn
 
-- **Chế độ thử (`mock_mode = 1`) là mặc định**: không gửi gì ra TikTok/Zalo, không ghi giả "Đã gửi".
+- **Chế độ thử (`mock_mode = 1`)**: không gửi gì ra TikTok/Zalo, không ghi giả "Đã gửi".
 - **Mặc định chỉ đọc**: client TikTok chặn mọi lệnh ghi nếu không bật rõ ràng.
-- **Không bao giờ làm mới token**: token do hệ thống vận hành gian hàng quản lý; app chỉ dùng.
+- **Chỉ làm mới token eCentric tự nhận** (shop và tài khoản TAP uỷ quyền qua eCentric). Token do Omisell giữ thì app chỉ dùng.
 - **Không vượt hạn mức API**: giãn cách giữa các lần gọi, tự nghỉ khi TikTok báo quá tải.
 - **Không lưu khoá bí mật trong code**: mọi khoá nằm trong Site Config.
 
@@ -59,4 +59,4 @@ Test chạy offline bằng dữ liệu mẫu, không gọi mạng.
 
 - [Tài liệu kỹ thuật](docs/ARCHITECTURE.md): kiến trúc, workflow, sequence, ERD, API, lịch chạy.
 - [Bàn giao vận hành](docs/HANDOVER.md): cấu hình, deploy, rollback, quy tắc không được phá.
-- Spec từng phần: `docs/ws*.md`.
+- [Kết nối Omisell](docs/omisell-connection.md).

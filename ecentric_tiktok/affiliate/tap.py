@@ -4,11 +4,10 @@ Reads, plus one write (generate_link). Partner APIs need a partner token (a TAP 
 they never take `shop_cipher`. The TAP token is received by tiktok/seller_oauth.py (start_partner_connect):
 this module never exchanges or refreshes tokens. Pure functions: take a client, return plain dicts (no Frappe).
 """
-from ecentric_tiktok.tiktok.client import TikTokApiError, TikTokClient
+from ecentric_tiktok.tiktok.client import TikTokApiError
 
 CATEGORY_ASSETS_PATH = "/authorization/202405/category_assets"
 CAMPAIGNS_PATH = "/affiliate_partner/202405/campaigns"
-CAMPAIGN_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}"
 PRODUCTS_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}/products"
 LINK_PATH = "/affiliate_partner/202405/campaigns/{campaign_id}/products/{product_id}/promotion_link/generate"
 ORDERS_PATH = "/affiliate_partner/202603/orders/search"
@@ -23,18 +22,12 @@ CAMPAIGN_STATUSES = ("READY", "UPCOMING", "ONGOING", "CLOSED")
 ANY_STATUS = "UNSPECIFIED"  # TikTok refuses a campaign list without a status
 CAMPAIGN_TYPES = ("MY_CAMPAIGNS", "GS_SELLING_CAMPAIGNS", "SELLER_CAMPAIGNS", "EXCLUSIVE_TIKTOK_SHOP")
 REVIEW_STATUSES = ("PENDING", "APPROVED", "REJECTED", "PENDING_CLOSED", "CLOSED")
-SETTLE_STATUSES = ("CUSTOMER UNPAID", "PENDING", "SETTLED", "INELIGIBLE", "FROZEN")
 PAGE_SIZE = 50  # TikTok allows 1-100
 MAX_ORDER_WINDOW = 90 * 86400  # TikTok serves at most 3 months per request
 
 
 class PartnerTokenRequired(Exception):
     """The token is not a partner (TAP) token, or the partner authorized no category for this app."""
-
-
-def partner_client(**kw):
-    """TAP client: partner token, no shop cipher."""
-    return TikTokClient.from_env(token_env="TIKTOK_PARTNER_ACCESS_TOKEN", shop_cipher_env=None, **kw)
 
 
 def _check(value, allowed, name):
@@ -139,11 +132,6 @@ def list_campaigns(client, cipher, status=None, campaign_type=None, max_pages=20
              "type": _check(campaign_type, CAMPAIGN_TYPES, "campaign_type")}
     return [normalize_campaign(c) for page in _pages(client, "GET", CAMPAIGNS_PATH, query, max_pages=max_pages)
             for c in page.get("campaigns") or []]
-
-
-def get_campaign(client, cipher, campaign_id):
-    path = CAMPAIGN_PATH.format(campaign_id=_id(campaign_id))
-    return normalize_campaign(_call(lambda: client.request("GET", path, {"category_asset_cipher": cipher})))
 
 
 def _id(v):

@@ -6,7 +6,6 @@ on the same data writes nothing. Pure mapping functions are importable without F
 """
 import datetime as dt
 import json
-import time
 from zoneinfo import ZoneInfo
 
 from ecentric_tiktok.tiktok.gateway import REALM_PRIORITY

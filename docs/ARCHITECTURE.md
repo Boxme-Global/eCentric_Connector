@@ -289,6 +289,14 @@ sequenceDiagram
     SY->>R: Nhả khoá
 ```
 
+Đơn của shop thuộc chiến dịch nào (từ 0.3.51), dừng ở bước đầu tiên khớp:
+
+1. Mã chương trình TAP của chiến dịch.
+2. Mã lời mời hợp tác trong đơn, trùng lời mời đã lưu ở `KOC Deal Offer`.
+3. Chiến dịch của khách có đúng sản phẩm, KOC đã chốt (từ bước Agreed) và ngày đơn nằm trong thời gian chạy. Khớp hai chiến dịch thì để trống, không đoán.
+
+Chiến dịch đã có trên đơn không bao giờ bị thay. Dòng KOC trong chiến dịch do Server Script của CRM gắn.
+
 Chạy lại cùng dữ liệu không ghi thêm gì (idempotent). `poll_deep` quét lại 60 ngày, không đổi con trỏ.
 
 ### 4.4 Webhook chuyển tiếp

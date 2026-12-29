@@ -43,6 +43,7 @@ SETTLE_MAP = {
 CONTENT_TYPES = ("SHOP", "VIDEO", "LIVE", "PRE_LIVE", "PROMOTION_PAGE", "LINKSHARE")
 OPTIONAL_FIELDS = {ORDER_DT: ("content_type", "content_id", "creator_username", "tap_campaign_id")}
 OPTIONAL_KEYS = {k for fields in OPTIONAL_FIELDS.values() for k in fields}
+JOINED_STAGES = ("Agreed", "Sample Sent", "Sample Received", "Content Live", "Completed")
 ORDER_PAGE_SIZE = 100
 SAMPLE_PAGE_SIZE = 50
 OVERLAP = dt.timedelta(hours=2)
@@ -149,6 +150,9 @@ def map_order(order, tz=DEFAULT_TZ):
             "_link": {
                 "creator_username": (sku.get("creator_username") or "").strip().lstrip("@").lower() or None,
                 "tap_campaign_id": sku.get("campaign_id") or None,
+                "target_collaboration_id": str(sku.get("target_collaboration_id") or "") or None,
+                "tiktok_product_id": str(sku.get("product_id") or "") or None,
+                "order_created_at": _ts(order.get("create_time"), tz),
             },
         })
     return rows
@@ -315,7 +319,36 @@ class FrappeStore:
         if link.get("tap_campaign_id"):
             out["tap_campaign_id"] = str(link["tap_campaign_id"])  # also for a programme no campaign holds
             out["campaign"] = frappe.db.get_value("KOC Campaign", {"tiktok_tap_campaign_id": link["tap_campaign_id"]}, "name")
+        if not out.get("campaign"):
+            out["campaign"] = self._invited_campaign(link) or self._client_campaign(link, out["creator"])
         return {k: v for k, v in out.items() if v}
+
+    def _invited_campaign(self, link):
+        """The campaign whose invitation (target collaboration) the KOC sold through; exact, needs no KOC profile."""
+        tc = link.get("target_collaboration_id")
+        if not tc:
+            return None
+        found = set(frappe.get_all("KOC Deal Offer", filters={"tiktok_target_collaboration_id": tc}, pluck="campaign")) - {None, ""}
+        return found.pop() if len(found) == 1 else None
+
+    def _client_campaign(self, link, creator):
+        """The one client campaign that has this product, this KOC past the agreement and the order day inside its dates.
+        Two such campaigns: no guess, the order stays without a campaign so no client is over-reported."""
+        pid, day = link.get("tiktok_product_id"), str(link.get("order_created_at") or "")[:10]
+        if not (creator and pid and day):
+            return None
+        names = frappe.get_all("KOC Campaign Member", filters={"creator": creator, "stage": ["in", JOINED_STAGES]},
+                               pluck="campaign", limit_page_length=0)
+        if names:
+            names = frappe.get_all("KOC Campaign Product", filters={"campaign": ["in", names], "tiktok_product_id": pid},
+                                   pluck="campaign", limit_page_length=0)
+        if not names:
+            return None
+        rows = frappe.get_all("KOC Campaign", filters={"name": ["in", names], "run_for": "Client"},
+                              fields=["name", "start_date", "end_date"], limit_page_length=0)
+        rows = [r for r in rows if r.start_date and str(r.start_date)[:10] <= day
+                and (not r.end_date or day <= str(r.end_date)[:10])]
+        return rows[0].name if len(rows) == 1 else None
 
     def resolve_sample_links(self, link):
         out = {"creator": self._creator(link.get("creator_username"))}

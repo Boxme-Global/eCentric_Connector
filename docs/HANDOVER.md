@@ -3,6 +3,50 @@
 Read this first if you take over the app. It covers config, deploy, rollback and the rules that must
 not be broken. Architecture, workflows, sequence diagrams and ERD: [`ARCHITECTURE.md`](ARCHITECTURE.md). The first specs (`docs/ws*.md`) are in the git history before v0.3.50.
 
+## 0. Việc cần làm: token tự gia hạn
+
+Hệ thống tự gia hạn, không phụ thuộc Claude hay tài khoản Claude nào.
+
+**Vì sao token "đổi"?** TikTok chỉ cấp token ngắn hạn (khoảng 7 ngày). Hệ thống của mình tự gia hạn: tác vụ
+`refresh_seller_tokens` trên site chạy 03:20 mỗi ngày (giờ VN) và chỉ làm khi token còn dưới 2 ngày. Không ai bấm reset.
+Áp dụng cho tài khoản TAP và các shop đã kết nối qua eCentric (kể cả Tamelly).
+
+**Lịch:** lần đầu 03:20 ngày 31/12/2026, sau đó khoảng 5 đến 6 ngày một lần. Bình thường không phải làm gì.
+Refresh token cũng có hạn riêng (cột `refresh_expires_at` trong `TikTok Token Vault`): qua ngày đó phải kết nối lại bằng tay.
+
+**Kiểm sáng 31/12 (sau 03:30):**
+1. Mở `/ops/koc-settings?tab=channels`, dòng "Tài khoản TAP": phải hiện đã kết nối, hạn "Đến …" sau ngày 01/01.
+2. Shop: đăng nhập Desk, mở `/app/tiktok-token-vault`, cột `expires_at` của mỗi dòng thật phải sau ngày 01/01.
+
+**Chuông báo lỗi:** nếu gia hạn hỏng, người có quyền System Manager thấy thông báo ở chuông trong Desk (`/app`),
+nội dung "Token TikTok chưa được làm mới, kết nối lại trước …" (từ khoảng 04:25). Chuông này chưa từng kêu thật,
+nên lần đầu vẫn kiểm tay như trên. Chi tiết lỗi: Error Log, tiêu đề "TikTok … token refresh failed".
+
+**Nếu lỗi, kết nối lại trước giờ hết hạn:**
+- TAP: `/ops/koc-settings?tab=channels` → dòng "Tài khoản TAP" → "Kết nối lại" (hoặc "Kết nối TAP"). Đăng nhập tài khoản
+  TAP của eCentric và chọn danh mục có chữ "(TAP)". Quá hạn thì đơn TAP ngừng về cho tới khi kết nối lại.
+- Shop của khách: người của brand mở `/brand/settings?tab=connections` và kết nối lại shop.
+- Không sửa Redirect URL hay webhook của app TikTok, không bấm reset app secret.
+
+**Zalo (riêng):** token Zalo OA gia hạn 6 giờ một lần và refresh token chỉ dùng được một lần, nên chỉ một hệ thống
+được dùng app Zalo đó. Nếu Error Log báo "Zalo OA token refresh failed": lấy cặp token mới đúng một lần, dán cả
+`zalo_oa_access_token` và `zalo_oa_refresh_token` vào Site Config, không gửi token qua chat.
+
+**Không deploy** bản Connector mới vào ngày 30 và 31/12.
+
+**Ai làm gì (khi dùng Claude ở tài khoản mới):**
+
+| Việc | Claude tự làm | Người phải bấm |
+| --- | --- | --- |
+| Xem hạn token, job gia hạn, Error Log | Có, chỉ đọc (cần quyền đọc site: khoá API riêng đặt trong Keychain máy Mac hoặc cấu hình môi trường, không dán vào chat) | |
+| Kết nối lại TAP hoặc shop | Chỉ hướng dẫn | Đăng nhập TikTok và đồng ý cấp quyền |
+| Lấy token Zalo mới | Chỉ hướng dẫn và kiểm lại | Lấy token trên Zalo, dán vào Site Config |
+| Deploy bản Connector | Chuẩn bị bản, kiểm sau deploy | Bấm Deploy trên Frappe Cloud |
+
+Lịch nhắc cũ không tự chuyển sang tài khoản mới. Muốn Claude tự kiểm, tạo một tác vụ định kỳ hằng ngày lúc 07:00 với câu:
+"Đọc (không sửa, không in token) hạn của các dòng trong TikTok Token Vault và Error Log 24 giờ qua của site eCentric partners;
+chỉ báo tôi khi có token còn dưới 2 ngày hoặc có lỗi gia hạn token, kèm cách kết nối lại ở docs/HANDOVER.md mục 0 của repo eCentric_Connector."
+
 ## 1. What runs where
 
 | Part | Where | Notes |
